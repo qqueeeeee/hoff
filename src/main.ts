@@ -1,6 +1,5 @@
 import "./style.css";
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { invoke, isTauri, listen } from "./bridge";
 import { resolveTheme } from "./theme";
 
 interface HandoffPayload {
@@ -38,10 +37,20 @@ function applyPillTheme(themeId?: string): void {
   dotEl.style.boxShadow = `0 0 8px ${theme.dot}aa`;
 }
 
+/** "IN · LINK" -> "↓ link", "YOUTUBE" -> "↑ youtube": direction arrow + kind, lowercase like a status line. */
+function formatTag(tag: string | undefined): string {
+  const raw = (tag ?? "YOUTUBE").trim();
+  const inbound = raw.startsWith("IN");
+  const kind = raw.replace(/^IN\s*·\s*/, "").toLowerCase();
+  const label = kind === "yt" ? "youtube" : kind === "img" ? "image" : kind;
+  if (raw.startsWith("HOFF")) return label;
+  return `${inbound ? "↓" : "↑"} ${label}`;
+}
+
 function showHandoffToast(payload: HandoffPayload): void {
   if (!pillEl || !urlEl || !tagEl) return;
 
-  tagEl.textContent = `[ ${payload.tag ?? "YOUTUBE"} ]`;
+  tagEl.textContent = formatTag(payload.tag);
   urlEl.textContent = formatDisplayPayload(payload);
 
   if (hideTimer !== undefined) {
@@ -80,4 +89,10 @@ async function bootstrap(): Promise<void> {
   });
 }
 
-void bootstrap();
+void bootstrap().then(() => {
+  // Design preview in a plain browser: show a sample toast and keep it up.
+  if (!isTauri) {
+    showHandoffToast({ type: "url_handoff", payload: "https://thisisask.com/", tag: "IN · LINK" });
+    if (hideTimer !== undefined) window.clearTimeout(hideTimer);
+  }
+});

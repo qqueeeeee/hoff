@@ -154,7 +154,7 @@ function formatTime(tsMs: number): string {
 }
 
 function formatShortUrl(raw: string): string {
-  return raw.replace(/^https?:\/\/(www\.)?/i, "");
+  return raw.replace(/^https?://(www.)?/i, "").replace(//$/, "");
 }
 
 function applyTheme(themeId: string): void {
@@ -304,7 +304,7 @@ function renderHistoryRow(item: HandoffRecord): HTMLDivElement {
   const tag = document.createElement("span");
   tag.className =
     "font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/[0.05] text-[#a3a199] shrink-0";
-  const prefix = item.direction === "inbound" ? "↓ " : "";
+  const prefix = item.direction === "inbound" ? "↓ " : "↑ ";
   tag.textContent = `${prefix}${KIND_BADGE[item.kind] ?? "HOFF"}`;
 
   const url = document.createElement("span");
