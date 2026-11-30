@@ -11,7 +11,7 @@ import {
 import { BlurView } from "expo-blur";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { MobileHandoffItem } from "../protocol";
-import { PALETTE } from "../theme";
+import { FONT, PALETTE } from "../theme";
 
 interface BigHandoffBannerProps {
   item: MobileHandoffItem | null;
@@ -221,13 +221,13 @@ const styles = StyleSheet.create({
     shadowRadius: 6,
   },
   kindTag: {
-    fontFamily: Platform.select({ ios: "Menlo", android: "monospace" }),
+    fontFamily: FONT.monoMedium,
     fontSize: 10.5,
     letterSpacing: 1,
     color: PALETTE.ink,
-    fontWeight: "600",
   },
   sourceLabel: {
+    fontFamily: FONT.regular,
     fontSize: 11.5,
     color: PALETTE.inkMuted,
   },
@@ -240,10 +240,12 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   dismissText: {
+    fontFamily: FONT.regular,
     fontSize: 11,
     color: PALETTE.inkSecondary,
   },
   bodyText: {
+    fontFamily: FONT.regular,
     fontSize: 14.5,
     lineHeight: 20,
     color: PALETTE.ink,
@@ -276,8 +278,8 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   secondaryBtnText: {
+    fontFamily: FONT.medium,
     fontSize: 13,
-    fontWeight: "500",
     color: PALETTE.ink,
   },
   primaryBtn: {
@@ -289,8 +291,8 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   primaryBtnText: {
+    fontFamily: FONT.semibold,
     fontSize: 13,
-    fontWeight: "600",
     color: PALETTE.paper,
   },
 });

@@ -322,9 +322,14 @@ object HoffRelay {
   fun fetchAttachment(pairing: HoffPairing, env: HoffCrypto.Envelope, url: String, maxPlainBytes: Long): ByteArray {
     if (!HoffCrypto.isSafeHttpUrl(url)) throw RelayException("Blocked unsafe URL")
     val maxSealed = maxPlainBytes + HoffCrypto.NONCE_LEN + HoffCrypto.TAG_BITS / 8
-    val conn = open(url, "GET", 15000, 90000)
+    // Connect, retrying while ntfy rate-limits (429); the body is read below on the open connection.
+    val conn = withRateLimitRetry("download") {
+      val c = open(url, "GET", 15000, 90000)
+      val code = c.responseCode
+      if (code !in 200..299) c.disconnect()
+      code to c
+    }
     try {
-      if (conn.responseCode !in 200..299) throw RelayException("download returned ${conn.responseCode}")
       if (conn.contentLengthLong > maxSealed) throw RelayException("attachment larger than announced")
       val out = ByteArrayOutputStream()
       conn.inputStream.use { input ->

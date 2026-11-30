@@ -262,7 +262,7 @@ async function pcToPhoneLongText() {
   const id = line.match(/id=(\S+)/)[1];
   await waitPhoneLog(/notified kind=text_handoff/, 20000, mark);
   const feed = await feedWith(id);
-  const item = feed.split(";").find((i) => i.startsWith(id));
+  const item = feed.replace(/^.*?items=/, "").split(";").find((i) => i.startsWith(id));
   if (!item || !item.endsWith(`,${text.trim().length}`)) throw new Error(`long text not resolved in feed: ${item}`);
   return `id=${id}`;
 }

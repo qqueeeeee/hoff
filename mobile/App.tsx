@@ -16,6 +16,10 @@ import {
   type ViewStyle,
 } from "react-native";
 import { StatusBar } from "expo-status-bar";
+import { useFonts } from "expo-font";
+import { Geist_400Regular, Geist_500Medium, Geist_600SemiBold } from "@expo-google-fonts/geist";
+import { GeistMono_400Regular, GeistMono_500Medium } from "@expo-google-fonts/geist-mono";
+import { InstrumentSerif_400Regular_Italic } from "@expo-google-fonts/instrument-serif";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Clipboard from "expo-clipboard";
 import * as DocumentPicker from "expo-document-picker";
@@ -66,7 +70,7 @@ import {
 } from "./src/relay";
 import {
   ATMOSPHERES,
-  PALETTE,
+  FONT, PALETTE,
   type ThemeId,
   resolveAtmosphere,
 } from "./src/theme";
@@ -830,6 +834,19 @@ class AppErrorBoundary extends React.Component<
 }
 
 export default function App() {
+  // Geist / Geist Mono / Instrument Serif. Render as soon as they load; if loading fails, the app
+  // falls back to system fonts rather than staying blank.
+  const [fontsLoaded, fontError] = useFonts({
+    Geist_400Regular,
+    Geist_500Medium,
+    Geist_600SemiBold,
+    GeistMono_400Regular,
+    GeistMono_500Medium,
+    InstrumentSerif_400Regular_Italic,
+  });
+  if (!fontsLoaded && !fontError) {
+    return <View style={{ flex: 1, backgroundColor: PALETTE.paper }} />;
+  }
   return (
     <SafeAreaProvider>
       <AppErrorBoundary>
@@ -864,13 +881,13 @@ const styles = StyleSheet.create({
     borderColor: PALETTE.ink,
   },
   brandTitle: {
+    fontFamily: FONT.semibold,
     fontSize: 18,
-    fontWeight: "600",
     letterSpacing: -0.5,
     color: PALETTE.ink,
   },
   liveLabel: {
-    fontFamily: Platform.select({ ios: "Menlo", android: "monospace" }),
+    fontFamily: FONT.mono,
     fontSize: 9.5,
     letterSpacing: 0.9,
     color: PALETTE.inkSecondary,
@@ -884,6 +901,7 @@ const styles = StyleSheet.create({
     borderColor: "rgba(237, 235, 229, 0.09)",
   },
   tourBtnText: {
+    fontFamily: FONT.regular,
     fontSize: 11.5,
     color: PALETTE.inkSecondary,
   },
@@ -901,7 +919,7 @@ const styles = StyleSheet.create({
   },
   statusText: {
     flexShrink: 1,
-    fontFamily: Platform.select({ ios: "Menlo", android: "monospace" }),
+    fontFamily: FONT.mono,
     fontSize: 11,
     color: PALETTE.inkSecondary,
   },
@@ -909,12 +927,12 @@ const styles = StyleSheet.create({
     backgroundColor: "#0c0c0b",
   },
   topicStripText: {
-    fontFamily: Platform.select({ ios: "Menlo", android: "monospace" }),
+    fontFamily: FONT.mono,
     fontSize: 11,
     color: PALETTE.inkMuted,
   },
   topicStripCount: {
-    fontFamily: Platform.select({ ios: "Menlo", android: "monospace" }),
+    fontFamily: FONT.mono,
     fontSize: 11,
     color: PALETTE.inkMuted,
   },
@@ -929,8 +947,8 @@ const styles = StyleSheet.create({
     borderColor: "rgba(244, 193, 92, 0.35)",
   },
   syncAlertText: {
+    fontFamily: FONT.medium,
     fontSize: 12,
-    fontWeight: "500",
     color: "#f4c15c",
   },
   listContent: {
@@ -946,12 +964,13 @@ const styles = StyleSheet.create({
     borderColor: PALETTE.line,
   },
   emptyTitle: {
+    fontFamily: FONT.semibold,
     fontSize: 16,
-    fontWeight: "600",
     color: PALETTE.ink,
   },
   emptySub: {
     marginTop: 6,
+    fontFamily: FONT.regular,
     fontSize: 13.5,
     lineHeight: 20,
     color: PALETTE.inkSecondary,
@@ -980,22 +999,24 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(237, 235, 229, 0.06)",
   },
   badgeText: {
-    fontFamily: Platform.select({ ios: "Menlo", android: "monospace" }),
+    fontFamily: FONT.mono,
     fontSize: 9.5,
     letterSpacing: 1,
     color: PALETTE.inkSecondary,
   },
   itemTime: {
-    fontFamily: Platform.select({ ios: "Menlo", android: "monospace" }),
+    fontFamily: FONT.mono,
     fontSize: 11,
     color: PALETTE.inkMuted,
   },
   itemPayload: {
+    fontFamily: FONT.regular,
     fontSize: 14,
     lineHeight: 20,
     color: PALETTE.ink,
   },
   itemHint: {
+    fontFamily: FONT.regular,
     fontSize: 11.5,
     color: PALETTE.inkMuted,
   },
@@ -1009,7 +1030,7 @@ const styles = StyleSheet.create({
     backgroundColor: PALETTE.paper,
   },
   imageMetaText: {
-    fontFamily: Platform.select({ ios: "Menlo", android: "monospace" }),
+    fontFamily: FONT.mono,
     fontSize: 11,
     color: PALETTE.inkSecondary,
   },
@@ -1038,6 +1059,7 @@ const styles = StyleSheet.create({
     backgroundColor: PALETTE.surface,
     borderWidth: 1,
     borderColor: PALETTE.lineStrong,
+    fontFamily: FONT.regular,
     fontSize: 14,
     color: PALETTE.ink,
   },
@@ -1053,8 +1075,8 @@ const styles = StyleSheet.create({
     opacity: 0.35,
   },
   sendBtnText: {
+    fontFamily: FONT.semibold,
     fontSize: 13.5,
-    fontWeight: "600",
     color: PALETTE.paper,
   },
   quickActionRow: {
@@ -1072,8 +1094,8 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   quickPillText: {
+    fontFamily: FONT.medium,
     fontSize: 12,
-    fontWeight: "500",
     color: PALETTE.inkSecondary,
   },
 });

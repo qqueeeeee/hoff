@@ -13,7 +13,7 @@ import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
 import { isRelaySupported, pairWithUri } from "../nativeSync";
 import { parsePairingUri } from "../protocol";
-import { PALETTE } from "../theme";
+import { FONT, PALETTE } from "../theme";
 
 interface PairingPanelProps {
   pairedDeviceName: string | null;
@@ -164,8 +164,8 @@ const styles = StyleSheet.create({
   },
   pairedRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   dot: { width: 8, height: 8, borderRadius: 999 },
-  pairedText: { fontSize: 12.5, color: PALETTE.inkSecondary, flexShrink: 1 },
-  pairedName: { color: PALETTE.ink, fontWeight: "600" },
+  pairedText: { fontFamily: FONT.regular, fontSize: 12.5, color: PALETTE.inkSecondary, flexShrink: 1 },
+  pairedName: { color: PALETTE.ink, fontFamily: FONT.semibold },
   cameraWrap: {
     height: 240,
     borderRadius: 14,
@@ -183,7 +183,7 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     backgroundColor: "rgba(10,10,9,0.7)",
   },
-  cancelScanText: { color: PALETTE.ink, fontSize: 12.5, fontWeight: "500" },
+  cancelScanText: { color: PALETTE.ink, fontFamily: FONT.medium, fontSize: 12.5 },
   primaryBtn: {
     height: 44,
     borderRadius: 12,
@@ -191,8 +191,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  primaryText: { fontSize: 14, fontWeight: "600", color: PALETTE.paper },
-  label: { fontSize: 12, fontWeight: "500", color: PALETTE.inkSecondary, marginTop: 2 },
+  primaryText: { fontFamily: FONT.semibold, fontSize: 14, color: PALETTE.paper },
+  label: { fontFamily: FONT.medium, fontSize: 12, color: PALETTE.inkSecondary, marginTop: 2 },
   inputRow: { flexDirection: "row", gap: 8, alignItems: "center" },
   input: {
     flex: 1,
@@ -202,7 +202,7 @@ const styles = StyleSheet.create({
     backgroundColor: PALETTE.paper,
     borderWidth: 1,
     borderColor: PALETTE.line,
-    fontFamily: Platform.select({ ios: "Menlo", android: "monospace" }),
+    fontFamily: FONT.mono,
     fontSize: 12,
     color: PALETTE.ink,
   },
@@ -217,7 +217,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  smallBtnText: { fontSize: 13, fontWeight: "600", color: PALETTE.ink },
-  error: { fontSize: 12, lineHeight: 17, color: PALETTE.red },
-  hint: { fontSize: 12, lineHeight: 17, color: PALETTE.inkMuted },
+  smallBtnText: { fontFamily: FONT.semibold, fontSize: 13, color: PALETTE.ink },
+  error: { fontFamily: FONT.regular, fontSize: 12, lineHeight: 17, color: PALETTE.red },
+  hint: { fontFamily: FONT.regular, fontSize: 12, lineHeight: 17, color: PALETTE.inkMuted },
 });

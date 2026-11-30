@@ -19,7 +19,7 @@ import {
 import { PairingPanel } from "./PairingPanel";
 import {
   ATMOSPHERES,
-  PALETTE,
+  FONT, PALETTE,
   THEME_ORDER,
   type ThemeId,
   resolveAtmosphere,
@@ -175,9 +175,10 @@ export function OnboardingFlow({
               </View>
             </View>
 
-            <Text style={styles.eyebrow}>CROSS-DEVICE SYNC · MOBILE</Text>
+            <Text style={styles.eyebrow}>PHONE ⇄ PC · END-TO-END ENCRYPTED</Text>
             <Text style={styles.heroTitle}>
-              Copy there.{"\n"}Continue here.
+              Copy there.{"\n"}
+              <Text style={styles.heroAccent}>continue here.</Text>
             </Text>
             <Text style={styles.heroSub}>
               Links, text, and screenshots beamed from your desktop arrive
@@ -399,8 +400,8 @@ const styles = StyleSheet.create({
     borderColor: PALETTE.ink,
   },
   brandName: {
+    fontFamily: FONT.semibold,
     fontSize: 15,
-    fontWeight: "600",
     letterSpacing: -0.3,
     color: PALETTE.ink,
   },
@@ -423,6 +424,7 @@ const styles = StyleSheet.create({
     backgroundColor: PALETTE.ink,
   },
   skipText: {
+    fontFamily: FONT.regular,
     fontSize: 13,
     color: PALETTE.inkSecondary,
   },
@@ -466,22 +468,29 @@ const styles = StyleSheet.create({
     borderColor: PALETTE.ink,
   },
   eyebrow: {
-    fontFamily: Platform.select({ ios: "Menlo", android: "monospace" }),
+    fontFamily: FONT.mono,
     fontSize: 10.5,
     letterSpacing: 1.5,
     color: PALETTE.inkMuted,
     marginBottom: 10,
   },
   heroTitle: {
+    fontFamily: FONT.semibold,
     fontSize: 32,
     lineHeight: 37,
-    fontWeight: "600",
     letterSpacing: -1,
     color: PALETTE.ink,
     textAlign: "center",
   },
+  heroAccent: {
+    fontFamily: FONT.serifItalic,
+    fontSize: 38,
+    letterSpacing: -0.4,
+    color: "#d4d2cb",
+  },
   heroSub: {
     marginTop: 14,
+    fontFamily: FONT.regular,
     fontSize: 14.5,
     lineHeight: 22,
     color: PALETTE.inkSecondary,
@@ -491,13 +500,14 @@ const styles = StyleSheet.create({
     width: "100%",
   },
   stageTitle: {
+    fontFamily: FONT.semibold,
     fontSize: 25,
-    fontWeight: "600",
     letterSpacing: -0.7,
     color: PALETTE.ink,
   },
   stageSub: {
     marginTop: 6,
+    fontFamily: FONT.regular,
     fontSize: 13.5,
     lineHeight: 20,
     color: PALETTE.inkSecondary,
@@ -529,12 +539,13 @@ const styles = StyleSheet.create({
     borderColor: "rgba(255,255,255,0.16)",
   },
   themeName: {
+    fontFamily: FONT.semibold,
     fontSize: 14,
-    fontWeight: "600",
     color: PALETTE.ink,
   },
   themeSub: {
     marginTop: 2,
+    fontFamily: FONT.regular,
     fontSize: 11.5,
     color: PALETTE.inkMuted,
   },
@@ -556,8 +567,8 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   permTitle: {
+    fontFamily: FONT.semibold,
     fontSize: 14.5,
-    fontWeight: "600",
     color: PALETTE.ink,
   },
   permBadge: {
@@ -572,7 +583,7 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(244, 193, 92, 0.14)",
   },
   permBadgeText: {
-    fontFamily: Platform.select({ ios: "Menlo", android: "monospace" }),
+    fontFamily: FONT.mono,
     fontSize: 9.5,
     letterSpacing: 0.9,
   },
@@ -583,6 +594,7 @@ const styles = StyleSheet.create({
     color: "#f4c15c",
   },
   permDesc: {
+    fontFamily: FONT.regular,
     fontSize: 12.5,
     lineHeight: 18,
     color: PALETTE.inkSecondary,
@@ -600,13 +612,13 @@ const styles = StyleSheet.create({
     borderColor: PALETTE.lineStrong,
   },
   permActionText: {
+    fontFamily: FONT.semibold,
     fontSize: 13,
-    fontWeight: "600",
     color: PALETTE.paper,
   },
   permActionTextSecondary: {
+    fontFamily: FONT.semibold,
     fontSize: 13,
-    fontWeight: "600",
     color: PALETTE.ink,
   },
   footer: {
@@ -619,6 +631,7 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   backText: {
+    fontFamily: FONT.regular,
     fontSize: 14,
     color: PALETTE.inkSecondary,
   },
@@ -631,8 +644,8 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   ctaText: {
+    fontFamily: FONT.semibold,
     fontSize: 14.5,
-    fontWeight: "600",
     color: PALETTE.paper,
   },
 });

@@ -2,7 +2,7 @@ import React, { useEffect, useRef } from "react";
 import { Animated, Platform, StyleSheet, Text, View } from "react-native";
 import { BlurView } from "expo-blur";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { PALETTE } from "../theme";
+import { FONT, PALETTE } from "../theme";
 
 interface DynamicPillToastProps {
   visible: boolean;
@@ -116,7 +116,7 @@ const styles = StyleSheet.create({
     shadowRadius: 6,
   },
   tag: {
-    fontFamily: Platform.select({ ios: "Menlo", android: "monospace" }),
+    fontFamily: FONT.mono,
     fontSize: 10,
     letterSpacing: 1,
     color: PALETTE.inkSecondary,
@@ -129,7 +129,7 @@ const styles = StyleSheet.create({
   },
   message: {
     flexShrink: 1,
-    fontFamily: Platform.select({ ios: "Menlo", android: "monospace" }),
+    fontFamily: FONT.mono,
     fontSize: 11.5,
     color: PALETTE.ink,
   },

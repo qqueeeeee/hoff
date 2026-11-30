@@ -1,7 +1,7 @@
 import React from "react";
 import { Image, Modal, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { PALETTE } from "../theme";
+import { FONT, PALETTE } from "../theme";
 
 interface ImageLightboxProps {
   uri: string | null;
@@ -59,6 +59,7 @@ const styles = StyleSheet.create({
   caption: {
     flex: 1,
     marginRight: 12,
+    fontFamily: FONT.regular,
     fontSize: 13,
     color: PALETTE.inkSecondary,
   },
@@ -69,8 +70,8 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(237, 235, 229, 0.12)",
   },
   closeText: {
+    fontFamily: FONT.semibold,
     fontSize: 13,
-    fontWeight: "600",
     color: PALETTE.ink,
   },
   image: {

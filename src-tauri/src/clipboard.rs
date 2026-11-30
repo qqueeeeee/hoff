@@ -910,13 +910,26 @@ async fn download_and_open(
     env: &Envelope,
     max_plain_bytes: u64,
 ) -> Result<Vec<u8>, String> {
-    let resp = state
-        .http_client
-        .get(url)
-        .timeout(Duration::from_secs(90))
-        .send()
-        .await
-        .map_err(|err| format!("attachment download failed: {err}"))?;
+    // Retry while ntfy rate-limits (429): dropping a file the phone already uploaded would lose it.
+    let mut attempt = 0;
+    let resp = loop {
+        let resp = state
+            .http_client
+            .get(url)
+            .timeout(Duration::from_secs(90))
+            .send()
+            .await
+            .map_err(|err| format!("attachment download failed: {err}"))?;
+        if resp.status().as_u16() == 429 {
+            if let Some(delay) = RATE_LIMIT_BACKOFF.get(attempt) {
+                hlog!("attachment download rate-limited (429), retry in {} ms", delay.as_millis());
+                attempt += 1;
+                tokio::time::sleep(*delay).await;
+                continue;
+            }
+        }
+        break resp;
+    };
     if !resp.status().is_success() {
         return Err(format!("attachment download returned {}", resp.status()));
     }

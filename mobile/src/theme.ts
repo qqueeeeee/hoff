@@ -10,6 +10,19 @@ export interface MobileAtmosphere {
   dot: string;
 }
 
+/**
+ * Type families (loaded in App.tsx with expo-font). Android can't synthesize weights for custom
+ * fonts, so each weight is its own family and styles use these instead of `fontWeight`.
+ */
+export const FONT = {
+  regular: "Geist_400Regular",
+  medium: "Geist_500Medium",
+  semibold: "Geist_600SemiBold",
+  mono: "GeistMono_400Regular",
+  monoMedium: "GeistMono_500Medium",
+  serifItalic: "InstrumentSerif_400Regular_Italic",
+} as const;
+
 export const PALETTE = {
   paper: "#0a0a09",
   surface: "#121210",

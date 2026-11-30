@@ -78,7 +78,8 @@
           "cameraPermission": "Allow hoff to scan the pairing QR code on your PC.",
           "recordAudioAndroid": false
         }
-      ]
+      ],
+      "expo-font"
     ],
     "extra": {
       "eas": {
