@@ -12,7 +12,8 @@ Git: monorepo initialised 2026-11-30 (old `mobile/.git` template repo moved to `
 ## 1. Current State & Active Builds
 
 - **Desktop binary**: Rebuilt release binary at `src-tauri\target\release\hoff.exe` (single-instance Windows daemon verified running as `PID 12844` at handoff time).
-- **Latest Android preview APK (EAS)**: Queued build `a6e84307-cf4f-4e18-8caf-8e1bef6f7016` (first hoff1/E2E build; EAS account `@qqueeeeee`, project ID `d155cc28-4161-44aa-8d0a-d869f54d4dfb`):
+- **Latest Android preview APK (EAS)**: Finished build `a6e84307-cf4f-4e18-8caf-8e1bef6f7016` (first hoff1/E2E build; EAS account `@qqueeeeee`, project ID `d155cc28-4161-44aa-8d0a-d869f54d4dfb`):
+  - APK: `https://expo.dev/artifacts/eas/wdwaXms2mmW_oihw9XbgcEX_dTRttc1AkWPSj32DQz4.apk`
   - Dashboard/Logs: `https://expo.dev/accounts/qqueeeeee/projects/hoff/builds/a6e84307-cf4f-4e18-8caf-8e1bef6f7016`
   - Inspect status/APK URL: `npx --yes eas-cli build:view a6e84307-cf4f-4e18-8caf-8e1bef6f7016 --json` (inside `mobile/`).
 - **Important user context / preferences**:
