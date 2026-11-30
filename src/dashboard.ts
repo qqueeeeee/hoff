@@ -1,6 +1,5 @@
 import "./style.css";
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { invoke, listen, previewView } from "./bridge";
 import {
   ATMOSPHERE_THEMES,
   THEME_ORDER,
@@ -34,6 +33,8 @@ interface DashboardSnapshot {
   pairedDeviceName: string;
   /** `ip:port` of the direct LAN server, or null if it couldn't start. */
   lanAddress: string | null;
+  /** The phone last heard from on this pairing (its `hello` or any message). */
+  linkedPeer: { name: string; lastSeenMs: number } | null;
   history: HandoffRecord[];
 }
 
@@ -58,6 +59,7 @@ const HANDOFF_EVENT = "hoff://handoff";
 const STATUS_EVENT = "hoff://status";
 const FOCUS_COMPOSE_EVENT = "hoff://focus-compose";
 const REFRESH_EVENT = "hoff://refresh";
+const PEER_EVENT = "hoff://peer";
 const TOTAL_STEPS = 4;
 
 const KIND_BADGE: Record<string, string> = {
@@ -88,7 +90,12 @@ const railThemesEl = document.getElementById("rail-themes");
 const railStatusDot = document.getElementById("rail-status-dot");
 const railStatusText = document.getElementById("rail-status-text");
 const activityCountEl = document.getElementById("activity-count");
-const statCountEl = document.getElementById("stat-count");
+const linkDotEl = document.getElementById("link-dot");
+const linkPingEl = document.getElementById("link-ping");
+const linkTitleEl = document.getElementById("link-title");
+const linkStateEl = document.getElementById("link-state");
+const linkSubEl = document.getElementById("link-sub");
+const btnLinkAction = document.getElementById("btn-link-action");
 const overviewRecentEl = document.getElementById("overview-recent");
 const activityListEl = document.getElementById("activity-list");
 const overviewTopicEl = document.getElementById("overview-topic");
@@ -278,6 +285,7 @@ function renderDaemonStatus(): void {
     actionYtPill.textContent = youtubeEnabled ? "Enabled" : "Paused";
     actionYtPill.style.color = youtubeEnabled ? theme.dot : "#858379";
   }
+  renderLink();
 }
 
 function renderHistoryRow(item: HandoffRecord): HTMLDivElement {
@@ -300,7 +308,7 @@ function renderHistoryRow(item: HandoffRecord): HTMLDivElement {
   tag.textContent = `${prefix}${KIND_BADGE[item.kind] ?? "HOFF"}`;
 
   const url = document.createElement("span");
-  url.className = "font-mono text-[11.5px] text-[#edebe5] truncate";
+  url.className = "text-[12.5px] text-[#edebe5] truncate";
   url.textContent =
     item.kind === "youtube_handoff" || item.kind === "url_handoff"
       ? formatShortUrl(item.payload)
@@ -338,7 +346,8 @@ function renderHistoryRow(item: HandoffRecord): HTMLDivElement {
 
   const time = document.createElement("span");
   time.className = "font-mono text-[10.5px] text-[#6e6c65] shrink-0";
-  time.textContent = formatTime(item.timestampMs);
+  time.textContent = formatAgo(item.timestampMs);
+  time.title = formatTime(item.timestampMs);
 
   left.append(tag, url);
   right.appendChild(time);
@@ -353,17 +362,70 @@ function renderHistoryRow(item: HandoffRecord): HTMLDivElement {
       time.textContent = "Copy failed";
     }
     window.setTimeout(() => {
-      time.textContent = formatTime(item.timestampMs);
+      time.textContent = formatAgo(item.timestampMs);
     }, 1200);
   });
 
   return row;
 }
 
+/** "now", "4m", "2h", "3d" — compact, like a mail client. */
+function formatAgo(ms: number): string {
+  const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  if (s < 45) return "now";
+  if (s < 3600) return `${Math.round(s / 60)}m`;
+  if (s < 86400) return `${Math.round(s / 3600)}h`;
+  return `${Math.round(s / 86400)}d`;
+}
+
+let linkedPeer: DashboardSnapshot["linkedPeer"] = null;
+let lanAddress: string | null = null;
+
+/** The link card: is a phone paired and heard from, is the relay up, is Wi-Fi direct available. */
+function renderLink(): void {
+  const theme = resolveTheme(currentTheme);
+  const setDot = (color: string, live: boolean): void => {
+    if (linkDotEl) linkDotEl.style.backgroundColor = color;
+    if (linkPingEl) {
+      linkPingEl.classList.toggle("hidden", !live);
+      linkPingEl.style.backgroundColor = color;
+    }
+  };
+  const transport = lanAddress ? `Wi-Fi direct on ${lanAddress.split(":")[0]}` : "relay only";
+
+  if (!linkedPeer) {
+    setDot("#4a4943", false);
+    if (linkTitleEl) linkTitleEl.textContent = "No phone linked yet";
+    if (linkStateEl) linkStateEl.textContent = "";
+    if (linkSubEl) linkSubEl.textContent = "Scan the pairing code with the hoff app";
+    if (btnLinkAction) {
+      btnLinkAction.textContent = "Pair phone";
+      btnLinkAction.classList.remove("hidden");
+    }
+    return;
+  }
+  if (btnLinkAction) btnLinkAction.classList.add("hidden");
+  if (linkTitleEl) linkTitleEl.textContent = linkedPeer.name || "Phone";
+  const seen = formatAgo(linkedPeer.lastSeenMs);
+  const seenLabel = seen === "now" ? "seen just now" : `seen ${seen} ago`;
+  if (!receiveEnabled) {
+    setDot("#858379", false);
+    if (linkStateEl) linkStateEl.textContent = "paused";
+    if (linkSubEl) linkSubEl.textContent = `Receiving is off · ${seenLabel}`;
+  } else if (!receiveConnected) {
+    setDot("#e2c98f", false);
+    if (linkStateEl) linkStateEl.textContent = "reconnecting";
+    if (linkSubEl) linkSubEl.textContent = `Relay unreachable, retrying · ${seenLabel}`;
+  } else {
+    setDot(theme.dot, true);
+    if (linkStateEl) linkStateEl.textContent = "linked";
+    if (linkSubEl) linkSubEl.textContent = `${seenLabel} · ${transport}`;
+  }
+}
+
 function renderHistory(): void {
   const countStr = String(historyItems.length);
   if (activityCountEl) activityCountEl.textContent = countStr;
-  if (statCountEl) statCountEl.textContent = countStr;
 
   const targets: Array<{ el: HTMLElement | null; limit: number }> = [
     { el: overviewRecentEl, limit: 3 },
@@ -820,10 +882,23 @@ async function init(): Promise<void> {
   renderShortcuts();
   renderHistory();
 
-  const lanLabel = snapshot.lanAddress ? `Wi-Fi direct ${snapshot.lanAddress}` : "relay only";
-  if (overviewTopicEl) overviewTopicEl.textContent = `end-to-end encrypted · ${lanLabel}`;
+  linkedPeer = snapshot.linkedPeer ?? null;
+  lanAddress = snapshot.lanAddress;
+  renderLink();
+  if (overviewTopicEl) overviewTopicEl.textContent = "end-to-end encrypted";
+  btnLinkAction?.addEventListener("click", () => {
+    setWorkspaceView("actions");
+    const panel = document.getElementById("pair-panel");
+    const show = document.getElementById("btn-show-qr");
+    if (panel?.classList.contains("hidden")) show?.click();
+  });
+  // Keep "seen 3m ago" and row times fresh.
+  window.setInterval(() => {
+    renderLink();
+    renderHistory();
+  }, 30_000);
   if (actionsTopicUrlEl) {
-    actionsTopicUrlEl.textContent = `${snapshot.pairedDeviceName} · end-to-end encrypted`;
+    actionsTopicUrlEl.textContent = `This PC: ${snapshot.pairedDeviceName}`;
   }
   void loadPairing();
 
@@ -839,6 +914,7 @@ async function init(): Promise<void> {
   btnCopyPairOnboarding?.addEventListener("click", () => void copyTopicUrl(btnCopyPairOnboarding));
 
   switchStage(snapshot.firstRun);
+  if (previewView === "actions" || previewView === "activity") setWorkspaceView(previewView);
 
   btnStepBack?.addEventListener("click", () => {
     if (currentStep > 0) {
@@ -984,7 +1060,10 @@ async function init(): Promise<void> {
       const latest = await invoke<DashboardSnapshot>("get_dashboard_state");
       historyItems = latest.history;
       receiveConnected = latest.receiveConnected;
+      linkedPeer = latest.linkedPeer ?? null;
+      lanAddress = latest.lanAddress;
       renderDaemonStatus();
+      renderLink();
       renderHistory();
     } catch {
       // Ignore transient IPC error while closing
@@ -994,6 +1073,11 @@ async function init(): Promise<void> {
   await listen<boolean>(STATUS_EVENT, (event) => {
     receiveConnected = Boolean(event.payload);
     renderDaemonStatus();
+    renderLink();
+  });
+
+  await listen(PEER_EVENT, () => {
+    void syncHistoryFromDaemon();
   });
 
   await listen(REFRESH_EVENT, () => {
