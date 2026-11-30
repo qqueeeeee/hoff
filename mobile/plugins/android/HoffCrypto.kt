@@ -24,7 +24,7 @@ object HoffCrypto {
   const val MAX_TEXT_BYTES = 64 * 1024
   const val MAX_FILE_BYTES = 14L * 1024L * 1024L
 
-  val KINDS = setOf("youtube_handoff", "url_handoff", "text_handoff", "image_handoff", "file_handoff")
+  val KINDS = setOf("youtube_handoff", "url_handoff", "text_handoff", "image_handoff", "file_handoff", "hello")
 
   private val rng = SecureRandom()
   private const val B64_FLAGS = Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP

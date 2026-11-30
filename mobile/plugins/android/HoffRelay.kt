@@ -85,7 +85,17 @@ object HoffRelay {
     val env = HoffCrypto.newEnvelope(from, kind, text)
     val sealed = HoffCrypto.sealEnvelope(pairing.key, pairing.topic, env)
     if (sealed.length <= HoffCrypto.MAX_INLINE_ENVELOPE_BYTES) {
-      if (!HoffLan.sendMessage(context, pairing, sealed, env.id)) postSealed(pairing, sealed)
+      if (HoffLan.sendMessage(context, pairing, sealed, env.id)) {
+        HoffLog.i("send", "text id=${env.id} kind=$kind via=lan")
+      } else {
+        try {
+          postSealed(pairing, sealed)
+        } catch (e: Exception) {
+          HoffLog.w("send", "text id=${env.id} via=ntfy failed", e)
+          throw e
+        }
+        HoffLog.i("send", "text id=${env.id} kind=$kind via=ntfy")
+      }
       recordSent(context, env)
       return kind to text
     }
@@ -120,6 +130,7 @@ object HoffRelay {
 
     val lanEnv = HoffCrypto.newEnvelope(from, kind, summary, HoffCrypto.FileMeta(name, cleanMime, size, "stream"))
     if (HoffLan.sendStream(context, pairing, lanEnv, size) { FileInputStream(file) }) {
+      HoffLog.i("send", "file id=${lanEnv.id} size=$size via=lan")
       recordSent(context, lanEnv)
       return "$summary · Wi-Fi"
     }
@@ -129,9 +140,58 @@ object HoffRelay {
     }
     val bytes = file.readBytes()
     val env = HoffCrypto.newEnvelope(from, kind, summary, HoffCrypto.FileMeta(name, cleanMime, size, "attachment"))
-    putAttachment(pairing, env, bytes)
+    try {
+      putAttachment(pairing, env, bytes)
+    } catch (e: Exception) {
+      HoffLog.w("send", "file id=${env.id} via=ntfy failed", e)
+      throw e
+    }
+    HoffLog.i("send", "file id=${env.id} size=$size via=ntfy")
     recordSent(context, env)
     return summary
+  }
+
+  // ---- link check (PROTOCOL.md §3 "hello") ----
+
+  private const val LINK_FILE = "hoff_link.json"
+
+  /** Tells the PC this phone is paired; the PC answers with its own hello (see [recordLink]). */
+  fun sendHello(context: Context, pairing: HoffPairing) {
+    val name = HoffCrypto.sanitizeText("${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}", 64)
+    val env = HoffCrypto.newEnvelope(HoffDeviceId.resolve(context), "hello", name.ifEmpty { "Phone" })
+    val sealed = HoffCrypto.sealEnvelope(pairing.key, pairing.topic, env)
+    if (HoffLan.sendMessage(context, pairing, sealed, env.id)) {
+      HoffLog.i("send", "hello id=${env.id} via=lan")
+    } else {
+      postSealed(pairing, sealed)
+      HoffLog.i("send", "hello id=${env.id} via=ntfy")
+    }
+  }
+
+  /** The PC was heard from (its hello or any handoff). [name] is set only by a hello. */
+  fun recordLink(context: Context, name: String?) {
+    try {
+      val file = File(context.filesDir, LINK_FILE)
+      val old = if (file.exists()) JSONObject(file.readText(Charsets.UTF_8)) else JSONObject()
+      val json = JSONObject()
+        .put("name", name ?: old.optString("name", ""))
+        .put("lastSeenMs", System.currentTimeMillis())
+      val tmp = File(context.filesDir, "$LINK_FILE.tmp")
+      tmp.writeText(json.toString(), Charsets.UTF_8)
+      if (!tmp.renameTo(file)) {
+        file.delete()
+        tmp.renameTo(file)
+      }
+    } catch (_: Exception) {
+    }
+  }
+
+  /** (pcName, lastSeenMs) or null if the PC hasn't answered on this pairing yet. */
+  fun loadLink(context: Context): Pair<String, Long>? = try {
+    val json = JSONObject(File(context.filesDir, LINK_FILE).readText(Charsets.UTF_8))
+    json.optString("name", "") to json.optLong("lastSeenMs", 0L)
+  } catch (_: Exception) {
+    null
   }
 
   // ---- local sent log (so LAN-only sends still show up in this phone's feed) ----
@@ -168,6 +228,7 @@ object HoffRelay {
   /** Clears local history (on re-pair / unpair). */
   fun clearSent(context: Context) {
     synchronized(sentLogLock) { File(context.filesDir, SENT_LOG_FILE).delete() }
+    File(context.filesDir, LINK_FILE).delete()
   }
 
   /** Downloads a sealed ntfy attachment and decrypts it with the envelope's file AAD. */
@@ -298,7 +359,7 @@ object HoffRelay {
     for (line in text.lineSequence()) {
       if (line.isBlank()) continue
       val (env, attachmentUrl, _) = parseEvent(pairing, line) ?: continue
-      if (!seen.add(env.id)) continue
+      if (env.kind == "hello" || !seen.add(env.id)) continue
       var payload = env.payload
       if (env.kind == "text_handoff" && env.file != null && attachmentUrl != null) {
         payload = try {

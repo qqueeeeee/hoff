@@ -15,12 +15,14 @@ pub const MAX_INLINE_ENVELOPE_BYTES: usize = 3800;
 pub const MAX_PAST_SECS: u64 = 24 * 60 * 60;
 pub const MAX_FUTURE_SECS: u64 = 60 * 60;
 
-pub const KINDS: [&str; 5] = [
+pub const KINDS: [&str; 6] = [
     "youtube_handoff",
     "url_handoff",
     "text_handoff",
     "image_handoff",
     "file_handoff",
+    // Link check (PROTOCOL.md §3): payload = sender's display name; never shown as a handoff.
+    "hello",
 ];
 
 pub fn b64u_encode(bytes: &[u8]) -> String {

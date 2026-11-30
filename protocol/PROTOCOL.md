@@ -43,7 +43,7 @@ envelope = "hoff1." + base64url(seal(key, aad = UTF-8("hoff1:" + topic), UTF-8(j
   "id": "16 lowercase hex chars, random",      // dedupe + file AAD
   "from": "pc_<hex> | mob_<hex>",               // echo prevention
   "ts": 1796024271,                             // unix seconds, sender clock
-  "type": "youtube_handoff | url_handoff | text_handoff | image_handoff | file_handoff",
+  "type": "youtube_handoff | url_handoff | text_handoff | image_handoff | file_handoff | hello",
   "payload": "...",                             // text/url for text kinds; display summary for files
   "file": {                                     // only when the content is not inline
     "name": "shot.png", "mime": "image/png", "size": 12345,
@@ -64,6 +64,19 @@ Receiver rules:
 7. Strip control chars (< 32 except `\t \r \n`, and 127) from `payload`, `file.name`.
 8. `file.via` must match how the envelope arrived: `attachment` only on an ntfy attachment event,
    `lan` only as an inline ntfy message, `stream` only on `POST /hoff1/file` (§5).
+
+### Link check (`hello`)
+
+`type = "hello"`, `payload` = the sender's display name (≤ 64 chars, e.g. "Google Pixel 7" or the
+PC's computer name), no `file`. Never shown as a handoff or copied anywhere.
+
+- The phone sends one right after pairing (LAN if reachable, else ntfy) and when the user asks to
+  re-check the link.
+- The PC records the phone's name + last-seen time and replies once with its own `hello` over ntfy.
+  Phones never reply to a hello, so there is no loop.
+- Any other authenticated message also refreshes the receiver's "last seen" time.
+
+So each side can show "linked with X · seen 2 min ago" instead of guessing whether the pairing works.
 
 ## 4. Transport on ntfy
 

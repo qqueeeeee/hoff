@@ -84,6 +84,7 @@ class HoffSyncService : Service() {
     }
 
     val latest = HoffPairing.load(this)
+    HoffLog.i("sync", "onStartCommand action=${intent?.action} paired=${latest != null}")
     if (latest == null) {
       // Not paired yet: nothing to listen to.
       workerRunning = false
@@ -204,7 +205,13 @@ class HoffSyncService : Service() {
       while (workerRunning && !Thread.currentThread().isInterrupted && pairing == active) {
         var conn: HttpURLConnection? = null
         try {
-          val sinceParam = if (lastEventTimeSec > 0L) (lastEventTimeSec - 2L).coerceAtLeast(0L).toString() else "now"
+          // ntfy rejects `since=now` with 400, so always send a unix timestamp. First connect looks
+          // back 60 s (seenIds dedupes) so a handoff sent while the service was starting isn't lost.
+          val sinceParam = if (lastEventTimeSec > 0L) {
+            (lastEventTimeSec - 2L).coerceAtLeast(0L).toString()
+          } else {
+            (System.currentTimeMillis() / 1000L - 60L).toString()
+          }
           conn = (URL("${active.endpoint}/sse?since=$sinceParam").openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 12000
@@ -214,7 +221,9 @@ class HoffSyncService : Service() {
             setRequestProperty("User-Agent", "hoff-android/0.3.0")
           }
 
-          if (conn.responseCode in 200..299) {
+          val code = conn.responseCode
+          HoffLog.i("sync", "SSE connect since=$sinceParam -> $code")
+          if (code in 200..299) {
             backoffMs = 2000L
             writeStatusFile(true)
             BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
@@ -229,8 +238,8 @@ class HoffSyncService : Service() {
           }
         } catch (_: InterruptedException) {
           break
-        } catch (_: Exception) {
-          // Reconnect after backoff
+        } catch (e: Exception) {
+          HoffLog.w("sync", "SSE dropped, retry in ${backoffMs}ms", e)
         } finally {
           writeStatusFile(false)
           try {
@@ -303,11 +312,19 @@ class HoffSyncService : Service() {
       }
 
       // Anything that doesn't decrypt with our pairing key is dropped here.
-      val (env, attachmentUrl, _) = HoffRelay.parseEvent(active, rawJson) ?: return@withWakeLock
+      val parsed = HoffRelay.parseEvent(active, rawJson)
+      if (parsed == null) {
+        HoffLog.w("sync", "drop: message not valid for this pairing")
+        return@withWakeLock
+      }
+      val (env, attachmentUrl, _) = parsed
       if (env.from == HoffDeviceId.resolve(this)) return@withWakeLock
 
       synchronized(seenIds) {
-        if (!seenIds.add(env.id)) return@withWakeLock
+        if (!seenIds.add(env.id)) {
+          HoffLog.i("sync", "dup id=${env.id}")
+          return@withWakeLock
+        }
         while (seenIds.size > 200) {
           val iter = seenIds.iterator()
           iter.next()
@@ -316,7 +333,16 @@ class HoffSyncService : Service() {
       }
       saveSeenState()
 
-      if (isUiCurrentlyActive()) return@withWakeLock
+      if (env.kind == "hello") {
+        HoffLog.i("sync", "hello from PC id=${env.id}")
+        HoffRelay.recordLink(this, env.payload)
+        return@withWakeLock
+      }
+      HoffRelay.recordLink(this, null)
+
+      val uiActive = isUiCurrentlyActive()
+      HoffLog.i("sync", "recv id=${env.id} kind=${env.kind} via=${env.file?.via ?: "-"} uiActive=$uiActive")
+      if (uiActive) return@withWakeLock
 
       var body = env.payload
       if (env.kind == "text_handoff" && env.file != null && attachmentUrl != null) {
@@ -341,7 +367,8 @@ class HoffSyncService : Service() {
           postHandoffNotification(env.kind, body.ifEmpty { file.name }, null, env, file.url)
         else -> postHandoffNotification(env.kind, body, null, null, null)
       }
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+      HoffLog.w("sync", "handle payload failed", e)
     }
   }
 
@@ -360,8 +387,10 @@ class HoffSyncService : Service() {
           val env = HoffCrypto.Envelope.fromJson(JSONObject(envJson)) ?: return@withWakeLock
           val file = env.file ?: return@withWakeLock
           val saved = HoffRelay.saveFile(this, active, env, url)
+          HoffLog.i("sync", "saved id=${env.id} size=${file.size}")
           postSavedNotification(file.name, file.mime, saved)
         } catch (e: Exception) {
+          HoffLog.w("sync", "download failed", e)
           postSimpleNotification("hoff download failed", e.message ?: "Could not save file")
         }
       }
@@ -478,6 +507,7 @@ class HoffSyncService : Service() {
     }
 
     (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(notifId, builder.build())
+    HoffLog.i("sync", "notified kind=$kind save=${attachmentEnv != null}")
   }
 
   private fun createLaunchAppIntent(): PendingIntent {

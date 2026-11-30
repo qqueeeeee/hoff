@@ -14,11 +14,14 @@ use tauri::{AppHandle, Emitter};
 use url::Url;
 
 use crate::crypto::{self, Envelope, FileMeta};
+use crate::hlog;
 use crate::lan;
 use crate::pairing::Pairing;
 
 pub const HANDOFF_EVENT: &str = "hoff://handoff";
 pub const STATUS_EVENT: &str = "hoff://status";
+/// The linked phone was heard from (dashboard refreshes its "linked" line).
+pub const PEER_EVENT: &str = "hoff://peer";
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const NTFY_FILE_LIMIT_BYTES: u64 = 14 * 1024 * 1024;
 const MAX_HISTORY: usize = 16;
@@ -72,6 +75,18 @@ pub struct DaemonState {
     /// Envelope ids already delivered, shared by the ntfy and LAN receivers.
     seen: Mutex<(HashSet<String>, VecDeque<String>)>,
     suppressed_clipboard: Mutex<Option<String>>,
+    /// This PC's display name (sent in `hello` replies).
+    pub local_name: String,
+    /// The phone this pairing last heard from, persisted to `peer_file`.
+    pub linked_peer: Mutex<Option<LinkedPeer>>,
+    peer_file: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkedPeer {
+    pub name: String,
+    pub last_seen_ms: u64,
 }
 
 pub fn now_secs() -> u64 {
@@ -88,7 +103,13 @@ impl DaemonState {
         device_id: String,
         pairing: Pairing,
         downloads_dir: PathBuf,
+        local_name: String,
+        peer_file: Option<PathBuf>,
     ) -> Self {
+        let linked_peer = peer_file
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|s| serde_json::from_str::<LinkedPeer>(&s).ok());
         let http_client = Client::builder()
             .http1_only()
             .connect_timeout(Duration::from_secs(5))
@@ -113,6 +134,33 @@ impl DaemonState {
             lan: lan::LanHub::default(),
             seen: Mutex::new((HashSet::new(), VecDeque::new())),
             suppressed_clipboard: Mutex::new(None),
+            local_name,
+            linked_peer: Mutex::new(linked_peer),
+            peer_file,
+        }
+    }
+
+    /// Records that the paired phone was heard from (any authenticated inbound message).
+    pub fn touch_peer(&self, name: Option<&str>) {
+        let Ok(mut guard) = self.linked_peer.lock() else { return };
+        let name = name
+            .map(|n| n.to_string())
+            .or_else(|| guard.as_ref().map(|p| p.name.clone()))
+            .unwrap_or_else(|| "Phone".to_string());
+        let peer = LinkedPeer { name, last_seen_ms: now_secs() * 1000 };
+        if let (Some(path), Ok(json)) = (self.peer_file.as_ref(), serde_json::to_string(&peer)) {
+            let _ = std::fs::write(path, json);
+        }
+        *guard = Some(peer);
+    }
+
+    /// Forgets the linked phone (after re-pairing).
+    pub fn clear_peer(&self) {
+        if let Ok(mut guard) = self.linked_peer.lock() {
+            *guard = None;
+        }
+        if let Some(path) = self.peer_file.as_ref() {
+            let _ = std::fs::remove_file(path);
         }
     }
 
@@ -420,7 +468,10 @@ pub async fn send_classified_text(
     let sealed = crypto::seal_envelope(&pairing.key, &pairing.topic, &env);
 
     if sealed.len() <= crypto::MAX_INLINE_ENVELOPE_BYTES {
-        post_sealed(state, &pairing, sealed).await?;
+        post_sealed(state, &pairing, sealed)
+            .await
+            .inspect_err(|err| hlog!("send text id={} failed: {err}", env.id))?;
+        hlog!("sent text id={} kind={kind} via=ntfy", env.id);
     } else {
         // Too big for an inline ntfy message: ship the text as a sealed attachment.
         let bytes = payload.as_bytes();
@@ -429,7 +480,10 @@ pub async fn send_classified_text(
             String::new(),
             attachment_meta("text.txt", "text/plain", bytes.len() as u64),
         );
-        put_sealed_attachment(state, &pairing, &env, bytes).await?;
+        put_sealed_attachment(state, &pairing, &env, bytes)
+            .await
+            .inspect_err(|err| hlog!("send long text id={} failed: {err}", env.id))?;
+        hlog!("sent long text id={} via=ntfy-attachment", env.id);
     }
 
     let action_url = (kind == "youtube_handoff" || kind == "url_handoff").then(|| payload.clone());
@@ -682,7 +736,7 @@ pub fn dispatch_handoff(app_handle: &AppHandle, state: &Arc<DaemonState>, url: S
 
     tauri::async_runtime::spawn(async move {
         if let Err(err) = send_youtube_handoff(&app, &state, url).await {
-            eprintln!("[hoff] {err}");
+            crate::hlog!("{err}");
         }
     });
 }
@@ -693,7 +747,7 @@ pub fn dispatch_clipboard_now(app_handle: &AppHandle, state: &Arc<DaemonState>) 
 
     tauri::async_runtime::spawn(async move {
         if let Err(err) = send_current_clipboard(&app, &state).await {
-            eprintln!("[hoff] clipboard handoff skipped/failed: {err}");
+            crate::hlog!("clipboard handoff skipped/failed: {err}");
         }
     });
 }
@@ -791,21 +845,38 @@ fn parse_inbound_line(raw_line: &str, pairing: &Pairing, own_id: &str, now: u64)
     if event.event.as_deref() != Some("message") {
         return None;
     }
-    let env = crypto::open_envelope(&pairing.key, &pairing.topic, event.message.as_deref()?)?;
-    let env = check_envelope(env, own_id, now)?;
+    let Some(env) = crypto::open_envelope(&pairing.key, &pairing.topic, event.message.as_deref()?) else {
+        hlog!("ntfy drop: not a hoff1 envelope for this pairing");
+        return None;
+    };
+    if env.from == own_id {
+        return None; // our own echo
+    }
+    let (id, ts) = (env.id.clone(), env.ts);
+    let Some(env) = check_envelope(env, own_id, now) else {
+        hlog!("ntfy drop id={id}: failed checks (ts skew {}s)", now as i64 - ts as i64);
+        return None;
+    };
 
     let mut attachment_url = None;
     match env.file.as_ref() {
         None => {}
         Some(file) if file.via == "attachment" => {
-            let url = event.attachment.and_then(|a| a.url)?;
+            let Some(url) = event.attachment.and_then(|a| a.url) else {
+                hlog!("ntfy drop id={}: attachment envelope without attachment", env.id);
+                return None;
+            };
             if !is_safe_http_url(&url) || file.size > NTFY_FILE_LIMIT_BYTES {
+                hlog!("ntfy drop id={}: unsafe attachment url or size", env.id);
                 return None;
             }
             attachment_url = Some(url.trim().to_string());
         }
         // "lan" is desktop -> phone only, so the PC never accepts it; "stream" is LAN-only.
-        Some(_) => return None,
+        Some(file) => {
+            hlog!("ntfy drop id={}: via={} not allowed on ntfy", env.id, file.via);
+            return None;
+        }
     }
 
     Some(Inbound { env, attachment_url, saved_path: None })
@@ -868,6 +939,28 @@ async fn deliver_inbound(app: AppHandle, state: Arc<DaemonState>, pairing: Pairi
         _ => "IN · TEXT",
     };
 
+    if env.kind == "hello" {
+        let name = sanitize_text_limited(&env.payload, 64);
+        hlog!("hello from {} ({})", env.from, name);
+        state.touch_peer(Some(&name));
+        let _ = app.emit(PEER_EVENT, ());
+        // Answer so the phone can show "linked" too. Phones never answer a hello, so no loop.
+        let reply = state.new_envelope("hello", state.local_name.clone(), None);
+        let sealed = crypto::seal_envelope(&pairing.key, &pairing.topic, &reply);
+        if let Err(err) = post_sealed(&state, &pairing, sealed).await {
+            hlog!("hello reply failed: {err}");
+        }
+        return;
+    }
+    state.touch_peer(None);
+    let _ = app.emit(PEER_EVENT, ());
+    hlog!(
+        "deliver id={} kind={} from={} file={}",
+        env.id,
+        env.kind,
+        env.from,
+        env.file.as_ref().map_or("-".to_string(), |f| format!("{}:{}", f.via, f.size))
+    );
     let mut payload = env.payload.clone();
     let mut action_url = None;
     let mut action_path = None;
@@ -884,7 +977,7 @@ async fn deliver_inbound(app: AppHandle, state: Arc<DaemonState>, pairing: Pairi
             match download_and_open(&state, &pairing, url, &env, MAX_TEXT_BYTES as u64).await {
                 Ok(bytes) => payload = sanitize_text_limited(&String::from_utf8_lossy(&bytes), MAX_TEXT_BYTES),
                 Err(err) => {
-                    eprintln!("[hoff] long text handoff dropped: {err}");
+                    crate::hlog!("long text handoff dropped: {err}");
                     return;
                 }
             }
@@ -896,7 +989,7 @@ async fn deliver_inbound(app: AppHandle, state: Arc<DaemonState>, pairing: Pairi
             let bytes = match download_and_open(&state, &pairing, url, &env, file.size).await {
                 Ok(bytes) => bytes,
                 Err(err) => {
-                    eprintln!("[hoff] inbound file dropped: {err}");
+                    crate::hlog!("inbound file dropped: {err}");
                     emit_local_status(&app, "couldn't decrypt incoming file");
                     return;
                 }
@@ -912,12 +1005,14 @@ async fn deliver_inbound(app: AppHandle, state: Arc<DaemonState>, pairing: Pairi
             .await;
             match saved {
                 Ok(Ok(path)) => {
+                    hlog!("saved id={} -> {}", env.id, path.display());
                     if payload.is_empty() {
                         payload = file.name.clone();
                     }
                     action_path = Some(path.to_string_lossy().into_owned());
                 }
-                _ => {
+                other => {
+                    hlog!("save failed id={}: {:?}", env.id, other.map(|r| r.map_err(|e| e.to_string())));
                     emit_local_status(&app, "couldn't save incoming file");
                     return;
                 }
@@ -986,6 +1081,7 @@ pub fn spawn_ntfy_receiver(app_handle: AppHandle, state: Arc<DaemonState>) {
             .await
             {
                 Ok(Ok(mut resp)) if resp.status().is_success() => {
+                    hlog!("ntfy connected ({})", if last_event_time.is_some() { "resume" } else { "since=30s" });
                     backoff_secs = 2;
                     if !state.receive_connected.swap(true, Ordering::Relaxed) {
                         let _ = app_handle.emit(STATUS_EVENT, true);
@@ -1005,7 +1101,7 @@ pub fn spawn_ntfy_receiver(app_handle: AppHandle, state: Arc<DaemonState>) {
                             Err(_) => {
                                 idle_secs += 5;
                                 if idle_secs >= 90 {
-                                    eprintln!("[hoff] ntfy stream stalled >90s, reconnecting");
+                                    crate::hlog!("ntfy stream stalled >90s, reconnecting");
                                     break;
                                 }
                             }
@@ -1041,7 +1137,7 @@ pub fn spawn_ntfy_receiver(app_handle: AppHandle, state: Arc<DaemonState>) {
                             }
                             Ok(Ok(None)) => break,
                             Ok(Err(err)) => {
-                                eprintln!("[hoff] ntfy stream chunk error: {err}");
+                                crate::hlog!("ntfy stream chunk error: {err}");
                                 break;
                             }
                         }
@@ -1051,13 +1147,13 @@ pub fn spawn_ntfy_receiver(app_handle: AppHandle, state: Arc<DaemonState>) {
                     }
                 }
                 Ok(Ok(resp)) => {
-                    eprintln!("[hoff] ntfy stream HTTP {}", resp.status());
+                    crate::hlog!("ntfy stream HTTP {}", resp.status());
                 }
                 Ok(Err(err)) => {
-                    eprintln!("[hoff] ntfy stream connect error: {err}");
+                    crate::hlog!("ntfy stream connect error: {err}");
                 }
                 Err(_) => {
-                    eprintln!("[hoff] ntfy stream connect timed out");
+                    crate::hlog!("ntfy stream connect timed out");
                 }
             }
 
@@ -1079,7 +1175,7 @@ pub fn spawn_clipboard_monitor(app_handle: AppHandle, state: Arc<DaemonState>) {
                 match Clipboard::new() {
                     Ok(cb) => break cb,
                     Err(err) => {
-                        eprintln!("[hoff] waiting for OS clipboard: {err}");
+                        crate::hlog!("waiting for OS clipboard: {err}");
                         std::thread::sleep(POLL_INTERVAL);
                     }
                 }

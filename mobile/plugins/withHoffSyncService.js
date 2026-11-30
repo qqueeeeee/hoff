@@ -98,8 +98,19 @@ module.exports = function withHoffSyncService(config) {
       app.receiver = (app.receiver || []).filter(
         (r) =>
           r.$?.["android:name"] !== ".HoffActionReceiver" &&
-          r.$?.["android:name"] !== ".HoffBootReceiver",
+          r.$?.["android:name"] !== ".HoffBootReceiver" &&
+          r.$?.["android:name"] !== ".HoffDebugReceiver",
       );
+      // Test control for scripts/e2e.mjs. DUMP is held only by the adb shell and the system, so no
+      // other app can send these broadcasts. Addressed explicitly (-n), so no intent-filter.
+      app.receiver.push({
+        $: {
+          "android:name": ".HoffDebugReceiver",
+          "android:enabled": "true",
+          "android:exported": "true",
+          "android:permission": "android.permission.DUMP",
+        },
+      });
       app.receiver.push({
         $: {
           "android:name": ".HoffActionReceiver",

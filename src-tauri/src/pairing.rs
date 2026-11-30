@@ -87,7 +87,7 @@ impl Pairing {
         }
         let fresh = Self::generate();
         if let Err(err) = fresh.save(path) {
-            eprintln!("[hoff] failed to persist pairing: {err}");
+            crate::hlog!("failed to persist pairing: {err}");
         }
         fresh
     }

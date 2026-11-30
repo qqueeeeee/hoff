@@ -1,5 +1,6 @@
 mod clipboard;
 mod crypto;
+mod diag;
 mod lan;
 mod pairing;
 
@@ -55,11 +56,22 @@ struct DashboardSnapshot {
     paired_device_name: String,
     /// `ip:port` of the direct LAN server, if it is running.
     lan_address: Option<String>,
+    /// The phone last heard from on this pairing (set by its `hello` or any message).
+    linked_peer: Option<clipboard::LinkedPeer>,
     history: Vec<HandoffRecord>,
 }
 
+/// The app data dir, or `<app data>/profiles/<name>` for a `HOFF_PROFILE` test instance.
+fn data_dir(app: &AppHandle) -> Option<PathBuf> {
+    let dir = app.path().app_data_dir().ok()?;
+    Some(match diag::profile() {
+        Some(p) => dir.join("profiles").join(p),
+        None => dir,
+    })
+}
+
 fn app_data_file(app: &AppHandle, name: &str) -> Option<PathBuf> {
-    app.path().app_data_dir().ok().map(|dir| dir.join(name))
+    data_dir(app).map(|dir| dir.join(name))
 }
 
 fn write_app_data_file(app: &AppHandle, name: &str, contents: &[u8]) {
@@ -131,7 +143,7 @@ fn position_top_center(window: &WebviewWindow) {
     let y = monitor_pos.y;
 
     if let Err(err) = window.set_position(Position::Physical(PhysicalPosition::new(x, y))) {
-        eprintln!("[hoff] failed to position window at top-center: {err}");
+        hlog!("failed to position window at top-center: {err}");
     }
 }
 
@@ -243,6 +255,7 @@ fn reset_pairing(app: AppHandle, state: State<'_, Arc<DaemonState>>) -> Result<P
     let path = app_data_file(&app, PAIRING_FILE).ok_or_else(|| "no app data dir".to_string())?;
     next.save(&path).map_err(|err| format!("failed to save pairing: {err}"))?;
     state.replace_pairing(next);
+    state.clear_peer();
     lan::advertise(&state);
     Ok(pairing_info(&state))
 }
@@ -308,6 +321,7 @@ fn get_dashboard_state(app: AppHandle, state: State<'_, Arc<DaemonState>>) -> Da
         clipboard_shortcut: read_saved_shortcut(&app),
         paired_device_name: device_name(),
         lan_address: state.lan.address(),
+        linked_peer: state.linked_peer.lock().ok().and_then(|g| g.clone()),
         history,
     }
 }
@@ -572,7 +586,7 @@ fn setup_global_shortcuts(app: &AppHandle) {
             clipboard::dispatch_clipboard_now(app, &state);
         }
     }) {
-        eprintln!("[hoff] failed to register {clip_shortcut} shortcut: {err}");
+        hlog!("failed to register {clip_shortcut} shortcut: {err}");
     }
 
     if let Err(err) = gs.on_shortcut(COMPOSE_SHORTCUT, |app, _shortcut, event| {
@@ -581,7 +595,7 @@ fn setup_global_shortcuts(app: &AppHandle) {
             let _ = app.emit(FOCUS_COMPOSE_EVENT, ());
         }
     }) {
-        eprintln!("[hoff] failed to register {COMPOSE_SHORTCUT} shortcut: {err}");
+        hlog!("failed to register {COMPOSE_SHORTCUT} shortcut: {err}");
     }
 }
 
@@ -689,7 +703,12 @@ fn spawn_activation_listener(app: AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(target_os = "windows")]
-    let _instance_guard = match SingleInstanceGuard::acquire(SINGLE_INSTANCE_MUTEX) {
+    let mutex_name = match diag::profile() {
+        Some(p) => format!("{SINGLE_INSTANCE_MUTEX}.{p}"),
+        None => SINGLE_INSTANCE_MUTEX.to_string(),
+    };
+    #[cfg(target_os = "windows")]
+    let _instance_guard = match SingleInstanceGuard::acquire(&mutex_name) {
         Some(guard) => guard,
         None => {
             signal_existing_instance();
@@ -739,7 +758,7 @@ pub fn run() {
                                 if let Err(err) =
                                     clipboard::send_file_handoff(&app, &state, first).await
                                 {
-                                    eprintln!("[hoff] drag-drop file handoff failed: {err}");
+                                    hlog!("drag-drop file handoff failed: {err}");
                                 }
                             });
                         }
@@ -750,6 +769,11 @@ pub fn run() {
         })
         .setup(|app| {
             let app_handle = app.handle().clone();
+            let profile = diag::profile();
+            if let Some(dir) = data_dir(&app_handle) {
+                diag::init(&dir);
+            }
+            hlog!("start v{} profile={}", env!("CARGO_PKG_VERSION"), profile.unwrap_or("-"));
             let is_first_run = app_data_file(&app_handle, WELCOMED_MARKER)
                 .map(|path| !path.exists())
                 .unwrap_or(true);
@@ -762,9 +786,13 @@ pub fn run() {
             let downloads_dir = app_handle
                 .path()
                 .download_dir()
-                .map(|dir| dir.join("hoff"))
-                .or_else(|_| app_handle.path().app_data_dir().map(|dir| dir.join("received")))
-                .unwrap_or_else(|_| std::env::temp_dir().join("hoff"));
+                .map(|dir| match profile {
+                    Some(p) => dir.join(format!("hoff-{p}")),
+                    None => dir.join("hoff"),
+                })
+                .ok()
+                .or_else(|| data_dir(&app_handle).map(|dir| dir.join("received")))
+                .unwrap_or_else(|| std::env::temp_dir().join("hoff"));
 
             let state = Arc::new(DaemonState::new(
                 is_first_run,
@@ -772,10 +800,16 @@ pub fn run() {
                 device_id,
                 pairing,
                 downloads_dir,
+                device_name(),
+                app_data_file(&app_handle, "peer.json"),
             ));
             state.youtube_enabled.store(read_saved_bool(&app_handle, "youtube.txt", true), Ordering::Relaxed);
             state.receive_enabled.store(read_saved_bool(&app_handle, "receive.txt", true), Ordering::Relaxed);
             state.auto_copy_inbound.store(read_saved_bool(&app_handle, "autocopy.txt", true), Ordering::Relaxed);
+            if profile.is_some() {
+                // A test instance must never touch the real clipboard.
+                state.auto_copy_inbound.store(false, Ordering::Relaxed);
+            }
             app.manage(Arc::clone(&state));
 
             if let Some(window) = app.get_webview_window("main") {
@@ -790,16 +824,18 @@ pub fn run() {
             }
 
             if let Err(err) = setup_tray(&app_handle) {
-                eprintln!("[hoff] failed to initialize system tray: {err}");
+                hlog!("failed to initialize system tray: {err}");
             }
 
-            #[cfg(desktop)]
-            setup_global_shortcuts(&app_handle);
+            if profile.is_none() {
+                #[cfg(desktop)]
+                setup_global_shortcuts(&app_handle);
 
-            #[cfg(target_os = "windows")]
-            spawn_activation_listener(app_handle.clone());
+                #[cfg(target_os = "windows")]
+                spawn_activation_listener(app_handle.clone());
+            }
 
-            if is_first_run {
+            if is_first_run && profile.is_none() {
                 show_dashboard(&app_handle);
             } else {
                 let boot_app = app_handle.clone();
@@ -809,7 +845,9 @@ pub fn run() {
                 });
             }
 
-            clipboard::spawn_clipboard_monitor(app_handle.clone(), Arc::clone(&state));
+            if profile.is_none() {
+                clipboard::spawn_clipboard_monitor(app_handle.clone(), Arc::clone(&state));
+            }
             lan::start(app_handle.clone(), Arc::clone(&state));
             clipboard::spawn_ntfy_receiver(app_handle, state);
             Ok(())

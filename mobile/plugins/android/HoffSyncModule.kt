@@ -34,8 +34,10 @@ class HoffSyncModule(private val reactContext: ReactApplicationContext) :
       try {
         promise.resolve(block())
       } catch (e: HoffRelay.RelayException) {
+        HoffLog.w("bridge", code, e)
         promise.reject(code, e.message, e)
       } catch (e: Exception) {
+        HoffLog.w("bridge", code, e)
         promise.reject(code, e.message ?: "Network error", e)
       }
     }
@@ -72,10 +74,33 @@ class HoffSyncModule(private val reactContext: ReactApplicationContext) :
       if (HoffPairing.load(reactContext) != p) HoffRelay.clearSent(reactContext)
       HoffPairing.save(reactContext, p)
       if (isServiceRunning()) sendServiceIntent(HoffSyncService.ACTION_RELOAD_PAIRING)
+      sayHello(p)
       promise.resolve(Arguments.createMap().apply { putString("deviceName", p.deviceName) })
     } catch (e: Exception) {
       promise.reject("PAIR_SAVE_ERROR", e.message, e)
     }
+  }
+
+  /** Sends the link-check hello in the background, retrying briefly while the network settles. */
+  private fun sayHello(p: HoffPairing) {
+    io.execute {
+      for (attempt in 0 until 3) {
+        try {
+          HoffRelay.sendHello(reactContext, p)
+          return@execute
+        } catch (e: Exception) {
+          HoffLog.w("send", "hello attempt ${attempt + 1} failed", e)
+          Thread.sleep(2000L * (attempt + 1))
+        }
+      }
+    }
+  }
+
+  /** Re-sends the hello (pull-to-refresh / "Check link"); resolves once it was sent. */
+  @ReactMethod
+  fun checkLink(promise: Promise) = async(promise, "LINK_ERROR") {
+    HoffRelay.sendHello(reactContext, requirePairing())
+    true
   }
 
   @ReactMethod
@@ -235,6 +260,9 @@ class HoffSyncModule(private val reactContext: ReactApplicationContext) :
         putBoolean("sseConnected", sseConnected)
         putBoolean("paired", pairing != null)
         putString("pairedDeviceName", pairing?.deviceName)
+        val link = HoffRelay.loadLink(reactContext)
+        putString("linkedName", link?.first)
+        putDouble("linkSeenMs", (link?.second ?: 0L).toDouble())
       })
     } catch (e: Exception) {
       promise.reject("SYNC_STATUS_ERROR", e.message, e)

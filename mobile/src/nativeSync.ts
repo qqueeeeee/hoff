@@ -14,6 +14,10 @@ export interface NativeSyncStatus {
   sseConnected: boolean;
   paired: boolean;
   pairedDeviceName?: string | null;
+  /** Name the PC reported in its `hello` (empty until the PC has answered on this pairing). */
+  linkedName?: string | null;
+  /** When the PC was last heard from (ms since epoch, 0 = never). */
+  linkSeenMs?: number;
 }
 
 export interface PairingState {
@@ -25,6 +29,7 @@ interface HoffSyncBridgeType {
   getPairing(): Promise<PairingState>;
   pairWithUri(uri: string): Promise<{ deviceName: string }>;
   unpair(): Promise<boolean>;
+  checkLink(): Promise<boolean>;
   sendText(text: string): Promise<{ kind: string; payload: string }>;
   sendFile(uri: string, fileName: string | null, mime: string | null): Promise<string>;
   fetchFeed(since: string): Promise<string>;
@@ -78,6 +83,11 @@ export async function pairWithUri(uri: string): Promise<string> {
 export async function unpair(): Promise<void> {
   if (!isRelaySupported) return;
   await requireBridge().unpair();
+}
+
+/** Re-sends the link-check hello; the PC's answer shows up in getNativeSyncStatus().linkSeenMs. */
+export async function checkLink(): Promise<void> {
+  await requireBridge().checkLink();
 }
 
 export async function startNativeBackgroundSync(): Promise<boolean> {

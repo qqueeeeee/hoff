@@ -8,3 +8,7 @@ mobile/ios
 *.log
 .env
 .env.*
+
+# e2e harness
+src-tauri/target-e2e/
+scripts/.e2e-*.log

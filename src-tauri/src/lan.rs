@@ -234,7 +234,7 @@ pub fn advertise(state: &DaemonState) {
         match ServiceDaemon::new() {
             Ok(daemon) => *guard = Some((daemon, None)),
             Err(err) => {
-                eprintln!("[hoff] mDNS unavailable: {err}");
+                crate::hlog!("mDNS unavailable: {err}");
                 return;
             }
         }
@@ -254,10 +254,10 @@ pub fn advertise(state: &DaemonState) {
             let fullname = info.get_fullname().to_string();
             match daemon.register(info) {
                 Ok(()) => *registered = Some(fullname),
-                Err(err) => eprintln!("[hoff] mDNS register failed: {err}"),
+                Err(err) => crate::hlog!("mDNS register failed: {err}"),
             }
         }
-        Err(err) => eprintln!("[hoff] mDNS service info invalid: {err}"),
+        Err(err) => crate::hlog!("mDNS service info invalid: {err}"),
     }
 }
 
@@ -267,12 +267,13 @@ pub fn start(app: AppHandle, state: Arc<DaemonState>) {
     let listener = match listener {
         Ok(l) => l,
         Err(err) => {
-            eprintln!("[hoff] LAN server disabled: {err}");
+            crate::hlog!("LAN server disabled: {err}");
             return;
         }
     };
     let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
     state.lan.port.store(port, Ordering::Release);
+    crate::hlog!("LAN listening on {}", state.lan.address().unwrap_or_else(|| format!("port {port}")));
     advertise(&state);
 
     let spawned = std::thread::Builder::new().name("hoff-lan-accept".to_string()).spawn(move || {
@@ -294,7 +295,7 @@ pub fn start(app: AppHandle, state: Arc<DaemonState>) {
         }
     });
     if let Err(err) = spawned {
-        eprintln!("[hoff] LAN accept thread failed: {err}");
+        crate::hlog!("LAN accept thread failed: {err}");
     }
 }
 
@@ -379,24 +380,71 @@ fn handle_connection(mut conn: TcpStream, app: &AppHandle, state: &Arc<DaemonSta
     let Ok(read_half) = conn.try_clone() else { return };
     let mut reader = BufReader::with_capacity(64 * 1024, read_half);
 
+    let peer = conn.peer_addr().ok();
     let Some(head) = read_head(&mut reader) else {
+        crate::hlog!("LAN {peer:?}: bad request head");
         return respond(&mut conn, 400, b"");
     };
     if head.header("transfer-encoding").is_some() {
         return respond(&mut conn, 411, b"");
     }
 
+    let started = Instant::now();
     let result = match (head.method.as_str(), head.path.as_str()) {
         ("POST", "/hoff1/msg") => handle_msg(&head, &mut reader, app, state),
         ("POST", "/hoff1/file") => handle_file(&head, &mut reader, app, state),
         ("GET", path) if path.starts_with("/hoff1/blob/") => {
+            crate::hlog!("LAN {peer:?}: GET blob");
             return handle_blob(&path["/hoff1/blob/".len()..], &mut conn, state);
+        }
+        (_, path) if path.starts_with("/debug/") && debug_allowed(peer) => {
+            match handle_debug(&head, &mut reader, app, state) {
+                Ok(body) => respond(&mut conn, 200, body.as_bytes()),
+                Err(err) => respond(&mut conn, 500, err.as_bytes()),
+            }
+            return;
         }
         _ => Err(404),
     };
+    let status = *result.as_ref().err().unwrap_or(&200);
+    crate::hlog!(
+        "LAN {peer:?}: {} {} -> {status} ({} ms)",
+        head.method,
+        head.path,
+        started.elapsed().as_millis()
+    );
     match result {
         Ok(ack) => respond(&mut conn, 200, ack.as_bytes()),
         Err(status) => respond(&mut conn, status, b""),
+    }
+}
+
+/// Test control is only for `HOFF_PROFILE` instances, and only from this machine.
+fn debug_allowed(peer: Option<std::net::SocketAddr>) -> bool {
+    crate::diag::profile().is_some() && peer.is_some_and(|p| p.ip().is_loopback())
+}
+
+/// Loopback-only test control used by `scripts/e2e.mjs` (never enabled in normal runs):
+/// `GET /debug/pairing-uri`, `GET /debug/history`, `POST /debug/send-text` (body = text),
+/// `POST /debug/send-file` (body = absolute path).
+fn handle_debug<R: Read>(head: &Head, reader: &mut R, app: &AppHandle, state: &Arc<DaemonState>) -> Result<String, String> {
+    let len = head.content_length().unwrap_or(0).min(MAX_MSG_BODY * 8);
+    let mut body = vec![0u8; len as usize];
+    reader.read_exact(&mut body).map_err(|e| e.to_string())?;
+    let body = String::from_utf8(body).map_err(|e| e.to_string())?;
+    match (head.method.as_str(), head.path.as_str()) {
+        ("GET", "/debug/pairing-uri") => Ok(state.pairing().uri("hoff e2e")),
+        ("GET", "/debug/history") => {
+            let history = state.history.lock().map_err(|_| "history poisoned".to_string())?.clone();
+            serde_json::to_string(&history).map_err(|e| e.to_string())
+        }
+        ("POST", "/debug/send-text") => {
+            tauri::async_runtime::block_on(clipboard::send_manual_input(app, state, body))
+        }
+        ("POST", "/debug/send-file") => {
+            tauri::async_runtime::block_on(clipboard::send_file_handoff(app, state, PathBuf::from(body)))
+        }
+        _ => Err("unknown debug route".to_string()),
     }
 }
 
@@ -412,6 +460,7 @@ fn handle_msg<R: Read>(head: &Head, reader: &mut R, app: &AppHandle, state: &Arc
 
     let pairing = state.pairing();
     let env = crypto::open_envelope(&pairing.key, &pairing.topic, &body).ok_or(403u16)?;
+    crate::hlog!("LAN msg id={} kind={}", env.id, env.kind);
     if env.file.is_some() {
         return Err(400);
     }
@@ -430,6 +479,12 @@ fn handle_file<R: Read>(head: &Head, reader: &mut R, app: &AppHandle, state: &Ar
     let pairing = state.pairing();
     let env = crypto::open_envelope(&pairing.key, &pairing.topic, head.header("x-hoff-envelope").ok_or(400u16)?)
         .ok_or(403u16)?;
+    crate::hlog!(
+        "LAN file id={} kind={} size={} content-length={len}",
+        env.id,
+        env.kind,
+        env.file.as_ref().map_or(0, |f| f.size)
+    );
     let env = clipboard::check_envelope(env, &state.device_id, clipboard::now_secs()).ok_or(400u16)?;
     let file = env.file.clone().ok_or(400u16)?;
     let is_text = env.kind == "text_handoff";
@@ -467,7 +522,7 @@ fn handle_file<R: Read>(head: &Head, reader: &mut R, app: &AppHandle, state: &Ar
         read_stream(src, dst, &pairing.key, &pairing.topic, &env.id, file.size)
     })
     .map_err(|err| {
-        eprintln!("[hoff] LAN file dropped: {err}");
+        crate::hlog!("LAN file dropped: {err}");
         400u16
     })?;
     if state.first_sighting(&env.id) {
@@ -530,7 +585,7 @@ fn handle_blob(id: &str, conn: &mut TcpStream, state: &DaemonState) {
     }
     let mut out = BufWriter::with_capacity(256 * 1024, conn);
     if let Err(err) = write_stream(&mut file, &mut out, &pairing.key, &pairing.topic, id, size) {
-        eprintln!("[hoff] LAN blob transfer aborted: {err}");
+        crate::hlog!("LAN blob transfer aborted: {err}");
     }
 }
 

@@ -167,7 +167,9 @@ object HoffLan {
     val listener = object : NsdManager.DiscoveryListener {
       override fun onDiscoveryStarted(serviceType: String) {}
       override fun onDiscoveryStopped(serviceType: String) {}
-      override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {}
+      override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+        HoffLog.w("lan", "NSD discovery failed to start: $errorCode")
+      }
       override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
       override fun onServiceLost(serviceInfo: NsdServiceInfo) {}
       override fun onServiceFound(serviceInfo: NsdServiceInfo) {
@@ -202,6 +204,7 @@ object HoffLan {
     try {
       nsd.resolveService(info, object : NsdManager.ResolveListener {
         override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+          HoffLog.w("lan", "NSD resolve failed: $errorCode")
           latch.countDown()
         }
 
@@ -247,19 +250,40 @@ object HoffLan {
     discoverInline: Boolean,
     attempt: (Peer) -> Boolean
   ): Boolean {
-    if (!onLocalNetwork(ctx)) return false
+    if (!onLocalNetwork(ctx)) {
+      HoffLog.i("lan", "skip: not on Wi-Fi/Ethernet")
+      return false
+    }
     val disc = discoveryId(pairing.topic)
     val cached = loadPeer(ctx, disc)
-    if (cached != null && runCatching { attempt(cached) }.getOrDefault(false)) return true
+    if (cached != null && tryPeer("cached", cached, attempt)) return true
     if (!discoverInline) {
       refreshPeerAsync(ctx, disc)
       return false
     }
-    val fresh = discover(ctx, disc) ?: return false
+    val fresh = discover(ctx, disc)
+    if (fresh == null) {
+      HoffLog.i("lan", "discovery found no PC")
+      return false
+    }
     if (fresh == cached) return false
-    val ok = runCatching { attempt(fresh) }.getOrDefault(false)
+    val ok = tryPeer("discovered", fresh, attempt)
     if (ok) savePeer(ctx, disc, fresh)
     return ok
+  }
+
+  private fun tryPeer(label: String, peer: Peer, attempt: (Peer) -> Boolean): Boolean {
+    val started = SystemClock.elapsedRealtime()
+    val result = runCatching { attempt(peer) }
+    val ms = SystemClock.elapsedRealtime() - started
+    result.exceptionOrNull()?.let { HoffLog.w("lan", "$label ${peer.host}:${peer.port} failed after ${ms}ms", it) }
+      ?: HoffLog.i("lan", "$label ${peer.host}:${peer.port} acked=${result.getOrNull()} in ${ms}ms")
+    return result.getOrDefault(false)
+  }
+
+  /** Test hook (adb only, see HoffDebugReceiver): pins the PC address, e.g. 10.0.2.2 from an emulator. */
+  fun debugSetPeer(ctx: Context, pairing: HoffPairing, host: String, port: Int) {
+    savePeer(ctx, discoveryId(pairing.topic), Peer(host, port))
   }
 
   private fun open(url: String, method: String, connectMs: Int, readMs: Int): HttpURLConnection =
