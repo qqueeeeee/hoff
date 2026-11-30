@@ -1,0 +1,85 @@
+@import "tailwindcss";
+@import "@fontsource/geist/latin-400.css";
+@import "@fontsource/geist/latin-500.css";
+@import "@fontsource/geist/latin-600.css";
+@import "@fontsource/geist-mono/latin-400.css";
+@import "@fontsource/geist-mono/latin-500.css";
+
+@theme {
+  --font-sans:
+    "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui,
+    sans-serif;
+  --font-mono:
+    "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+    monospace;
+}
+
+:root {
+  --paper: #0a0a09;
+  --surface: #121210;
+  --surface-raised: #1a1917;
+  --ink: #edebe5;
+  --ink-secondary: #a3a199;
+  --ink-tertiary: #6e6c65;
+  --line: #262521;
+  --ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-orbit: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+.hoff-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+
+.hoff-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.hoff-scroll::-webkit-scrollbar-thumb {
+  background: rgba(237, 235, 229, 0.12);
+  border-radius: 9999px;
+}
+
+@keyframes hoff-step-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.992);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-step-in {
+  animation: hoff-step-in 340ms var(--ease-orbit) both;
+}
+
+@keyframes hoff-pulse-ring {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scale(1.14);
+    opacity: 0.85;
+  }
+}
+
+.animate-ring-halo {
+  animation: hoff-pulse-ring 3.6s ease-in-out infinite;
+}

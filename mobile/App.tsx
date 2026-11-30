@@ -1,0 +1,1056 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import {
+  AppState,
+  FlatList,
+  Image,
+  KeyboardAvoidingView,
+  Linking,
+  Platform,
+  Pressable,
+  RefreshControl,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
+import { StatusBar } from "expo-status-bar";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as Clipboard from "expo-clipboard";
+import * as DocumentPicker from "expo-document-picker";
+import * as Haptics from "expo-haptics";
+import * as ImagePicker from "expo-image-picker";
+import * as Notifications from "expo-notifications";
+import * as Sharing from "expo-sharing";
+import { LinearGradient } from "expo-linear-gradient";
+import { BlurView } from "expo-blur";
+import {
+  SafeAreaProvider,
+  useSafeAreaInsets,
+} from "react-native-safe-area-context";
+import { BigHandoffBanner } from "./src/components/BigHandoffBanner";
+import { DynamicPillToast } from "./src/components/DynamicPillToast";
+import { OnboardingFlow } from "./src/components/OnboardingFlow";
+import { ImageLightbox } from "./src/components/ImageLightbox";
+import {
+  NOTIF_ACTION_COPY,
+  NOTIF_ACTION_OPEN,
+  initializeNotifications,
+  presentHandoffNotification,
+  registerBackgroundSync,
+} from "./src/notifications";
+import {
+  type NativeSyncStatus,
+  getMobileDeviceId,
+  getNativeSyncStatus,
+  notifyNativeAppForeground,
+  openAppNotificationSettings,
+  requestBatteryOptimizationExemption,
+  saveNativeTopic,
+  startNativeBackgroundSync,
+} from "./src/nativeSync";
+import {
+  DEFAULT_NTFY_TOPIC,
+  type HandoffKind,
+  type MobileHandoffItem,
+  downloadFileToCache,
+  isOwnSender,
+  isSafeHttpUrl,
+  mergeHandoffItems,
+  pollTopic,
+  sendFileUri,
+  sendImageUri,
+  sendTextOrLink,
+} from "./src/ntfy";
+import {
+  ATMOSPHERES,
+  PALETTE,
+  THEME_ORDER,
+  type ThemeId,
+  resolveAtmosphere,
+} from "./src/theme";
+
+const STORAGE_KEYS = {
+  welcomed: "hoff.welcomed.v1",
+  theme: "hoff.theme.v1",
+  topic: "hoff.topic.v1",
+} as const;
+
+const KIND_LABEL: Record<HandoffKind, string> = {
+  youtube_handoff: "YOUTUBE",
+  url_handoff: "LINK",
+  text_handoff: "TEXT",
+  image_handoff: "IMAGE",
+  file_handoff: "FILE",
+};
+
+function formatRelativeTime(tsSec: number): string {
+  const diff = Math.max(0, Math.floor(Date.now() / 1000) - tsSec);
+  if (diff < 10) return "now";
+  if (diff < 60) return `${diff}s`;
+  if (diff < 3600) return `${Math.floor(diff / 60)}m`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
+  return `${Math.floor(diff / 86400)}d`;
+}
+
+function formatDisplayUrl(raw: string): string {
+  return raw.replace(/^https?:\/\/(www\.)?/i, "");
+}
+
+function HoffMobileScreen() {
+  const insets = useSafeAreaInsets();
+
+  const [ready, setReady] = useState(false);
+  const [showOnboarding, setShowOnboarding] = useState(false);
+  const [themeId, setThemeId] = useState<ThemeId>("aurora");
+  const [topic, setTopic] = useState(DEFAULT_NTFY_TOPIC);
+
+  const [items, setItems] = useState<MobileHandoffItem[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
+  const [lightboxItem, setLightboxItem] = useState<MobileHandoffItem | null>(
+    null,
+  );
+
+  const [toast, setToast] = useState<{
+    visible: boolean;
+    tag: string;
+    message: string;
+  }>({ visible: false, tag: "HOFF", message: "" });
+  const [bannerItem, setBannerItem] = useState<MobileHandoffItem | null>(null);
+  const [syncStatus, setSyncStatus] = useState<NativeSyncStatus | null>(null);
+
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bannerTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const knownIds = useRef<Set<string>>(new Set());
+  const firstPollDone = useRef(false);
+  const lastPollSecRef = useRef<number | null>(null);
+
+  const theme = resolveAtmosphere(themeId);
+
+  const refreshSyncStatus = useCallback(async () => {
+    if (Platform.OS !== "android") return;
+    const next = await getNativeSyncStatus();
+    if (next) setSyncStatus(next);
+  }, []);
+
+  const showPill = useCallback((tag: string, message: string) => {
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    setToast({ visible: true, tag, message });
+    toastTimer.current = setTimeout(() => {
+      setToast((prev) => ({ ...prev, visible: false }));
+    }, 2800);
+  }, []);
+
+  const showBigNotification = useCallback((item: MobileHandoffItem) => {
+    if (bannerTimer.current) clearTimeout(bannerTimer.current);
+    setBannerItem(item);
+    bannerTimer.current = setTimeout(() => {
+      setBannerItem(null);
+    }, 8500);
+  }, []);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const [welcomed, savedTheme, savedTopic] = await Promise.all([
+          AsyncStorage.getItem(STORAGE_KEYS.welcomed),
+          AsyncStorage.getItem(STORAGE_KEYS.theme),
+          AsyncStorage.getItem(STORAGE_KEYS.topic),
+        ]);
+        if (savedTheme && savedTheme in ATMOSPHERES) {
+          setThemeId(savedTheme as ThemeId);
+        }
+        if (savedTopic?.trim()) {
+          setTopic(savedTopic.trim());
+        }
+        setShowOnboarding(!welcomed);
+      } finally {
+        setReady(true);
+      }
+    })();
+  }, []);
+
+  const syncFeed = useCallback(
+    async (manual = false) => {
+      if (manual) setRefreshing(true);
+      try {
+        const sinceParam =
+          manual || lastPollSecRef.current === null
+            ? "12h"
+            : String(Math.max(0, lastPollSecRef.current - 2));
+        const [fetchedRaw, myDeviceId] = await Promise.all([
+          pollTopic(topic, sinceParam),
+          getMobileDeviceId(),
+        ]);
+        const fetched = fetchedRaw.map((item) => ({
+          ...item,
+          fromSelf: isOwnSender(item, myDeviceId),
+        }));
+        let newestInbound: MobileHandoffItem | undefined;
+
+        for (const item of fetched) {
+          if (!knownIds.current.has(item.id)) {
+            if (firstPollDone.current && !newestInbound && !item.fromSelf) {
+              newestInbound = item;
+            }
+            knownIds.current.add(item.id);
+          }
+        }
+        firstPollDone.current = true;
+        lastPollSecRef.current = Math.floor(Date.now() / 1000);
+        if (fetched.length > 0 || manual) {
+          setItems((prev) =>
+            manual ? fetched : mergeHandoffItems(prev, fetched),
+          );
+        }
+
+        if (newestInbound) {
+          void Haptics.notificationAsync(
+            Haptics.NotificationFeedbackType.Success,
+          );
+          if (AppState.currentState === "active") {
+            showBigNotification(newestInbound);
+          }
+          if (Platform.OS !== "android") {
+            void presentHandoffNotification(newestInbound);
+          }
+        }
+      } catch {
+        if (manual) {
+          showPill("OFFLINE", "Could not reach ntfy.sh");
+        }
+      } finally {
+        if (manual) setRefreshing(false);
+      }
+    },
+    [topic, showPill, showBigNotification],
+  );
+
+  useEffect(() => {
+    if (!ready || showOnboarding) return;
+
+    let statusTimeout: ReturnType<typeof setTimeout> | null = null;
+    void initializeNotifications().then((granted) => {
+      if (granted) {
+        void registerBackgroundSync();
+      }
+      if (Platform.OS === "android") {
+        void startNativeBackgroundSync(topic).then(() => {
+          void refreshSyncStatus();
+          statusTimeout = setTimeout(() => void refreshSyncStatus(), 1500);
+        });
+        notifyNativeAppForeground(AppState.currentState === "active");
+      }
+    });
+
+    knownIds.current.clear();
+    firstPollDone.current = false;
+    lastPollSecRef.current = null;
+    void syncFeed(false);
+
+    let timer: ReturnType<typeof setInterval> | null = setInterval(() => {
+      void syncFeed(false);
+    }, 2600);
+
+    const sub = AppState.addEventListener("change", (next) => {
+      notifyNativeAppForeground(next === "active");
+      if (next === "active") {
+        void syncFeed(false);
+        void refreshSyncStatus();
+        if (!timer) {
+          timer = setInterval(() => void syncFeed(false), 2600);
+        }
+      } else if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+    });
+
+    return () => {
+      if (statusTimeout) clearTimeout(statusTimeout);
+      if (timer) clearInterval(timer);
+      sub.remove();
+    };
+  }, [ready, showOnboarding, syncFeed, topic, refreshSyncStatus]);
+
+  const handleSelectTheme = async (id: ThemeId) => {
+    setThemeId(id);
+    await AsyncStorage.setItem(STORAGE_KEYS.theme, id);
+  };
+
+  const handleChangeTopic = async (next: string) => {
+    setTopic(next);
+    saveNativeTopic(next);
+    await AsyncStorage.setItem(STORAGE_KEYS.topic, next);
+  };
+
+  const handleFinishOnboarding = async () => {
+    await AsyncStorage.setItem(STORAGE_KEYS.welcomed, "1");
+    setShowOnboarding(false);
+    showPill("HOFF", `Connected to ${topic || DEFAULT_NTFY_TOPIC}`);
+  };
+
+  const handleSendText = async (rawInput?: string) => {
+    const value = (rawInput ?? draft).trim();
+    if (!value || sending) return;
+
+    setSending(true);
+    try {
+      const sent = await sendTextOrLink(topic, value);
+      if (!rawInput) setDraft("");
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+      showPill(
+        KIND_LABEL[sent.kind],
+        sent.kind === "text_handoff"
+          ? sent.payload
+          : formatDisplayUrl(sent.payload),
+      );
+      await syncFeed(false);
+    } catch {
+      showPill("ERROR", "Failed to send handoff");
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handlePasteAndSend = async () => {
+    const clip = await Clipboard.getStringAsync();
+    if (!clip.trim()) {
+      showPill("CLIPBOARD", "Phone clipboard is empty");
+      return;
+    }
+    await handleSendText(clip);
+  };
+
+  const handlePickImage = async () => {
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      showPill("PERMISSION", "Photo access required to send images");
+      return;
+    }
+
+    const res = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ["images"],
+      quality: 0.85,
+    });
+    if (res.canceled || res.assets.length === 0) return;
+
+    const asset = res.assets[0];
+    setSending(true);
+    try {
+      const summary = await sendImageUri(
+        topic,
+        asset.uri,
+        asset.width,
+        asset.height,
+        asset.fileName,
+      );
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+      showPill("IMAGE", summary);
+      await syncFeed(false);
+    } catch {
+      showPill("ERROR", "Image upload failed");
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handlePickFile = async () => {
+    const res = await DocumentPicker.getDocumentAsync({
+      copyToCacheDirectory: true,
+      multiple: false,
+    });
+    if (res.canceled || res.assets.length === 0) return;
+
+    const doc = res.assets[0];
+    setSending(true);
+    try {
+      const summary = await sendFileUri(topic, doc.uri, doc.name, doc.size);
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+      showPill("FILE", summary);
+      await syncFeed(false);
+    } catch {
+      showPill("ERROR", "File upload failed (max 15 MB)");
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleCopyItem = useCallback(
+    async (item: MobileHandoffItem) => {
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      await Clipboard.setStringAsync(item.payload);
+      showPill("COPIED", item.payload);
+    },
+    [showPill],
+  );
+
+  const handleItemPress = useCallback(
+    async (item: MobileHandoffItem) => {
+      void Haptics.selectionAsync();
+      if (item.kind === "youtube_handoff" || item.kind === "url_handoff") {
+        if (!isSafeHttpUrl(item.payload)) {
+          showPill("BLOCKED", "Unsafe URL scheme");
+          return;
+        }
+        await Linking.openURL(item.payload);
+        return;
+      }
+      if (item.kind === "image_handoff" && item.attachmentUrl) {
+        setLightboxItem(item);
+        return;
+      }
+      if (item.kind === "file_handoff") {
+        const downloadUrl = item.attachmentUrl ?? item.payload;
+        if (!isSafeHttpUrl(downloadUrl)) {
+          showPill("FILE", item.payload);
+          return;
+        }
+        showPill("DOWNLOADING", item.attachmentName ?? "Fetching file...");
+        try {
+          const localUri = await downloadFileToCache(
+            downloadUrl,
+            item.attachmentName,
+          );
+          if (await Sharing.isAvailableAsync()) {
+            await Sharing.shareAsync(localUri);
+          } else {
+            await Linking.openURL(downloadUrl);
+          }
+        } catch {
+          await Linking.openURL(downloadUrl);
+        }
+        return;
+      }
+      await handleCopyItem(item);
+    },
+    [handleCopyItem, showPill],
+  );
+
+  useEffect(() => {
+    const processResponse = (response: Notifications.NotificationResponse) => {
+      const data = response.notification.request.content.data as {
+        item?: MobileHandoffItem;
+      };
+      const item = data?.item;
+      if (!item) return;
+
+      if (response.actionIdentifier === NOTIF_ACTION_COPY) {
+        void handleCopyItem(item);
+      } else if (response.actionIdentifier === NOTIF_ACTION_OPEN) {
+        void handleItemPress(item);
+      } else {
+        showBigNotification(item);
+      }
+    };
+
+    const sub = Notifications.addNotificationResponseReceivedListener(
+      processResponse,
+    );
+    void Notifications.getLastNotificationResponseAsync().then((resp) => {
+      if (resp) processResponse(resp);
+    });
+
+    return () => sub.remove();
+  }, [handleCopyItem, handleItemPress, showBigNotification]);
+
+  if (!ready) {
+    return <View style={styles.root} />;
+  }
+
+  return (
+    <View style={styles.root}>
+      <StatusBar style="light" />
+      <BigHandoffBanner
+        item={bannerItem}
+        dotColor={theme.dot}
+        onCopy={(item) => handleCopyItem(item)}
+        onPrimaryAction={async (item) => {
+          setBannerItem(null);
+          await handleItemPress(item);
+        }}
+        onDismiss={() => setBannerItem(null)}
+      />
+      <DynamicPillToast
+        visible={toast.visible}
+        tag={toast.tag}
+        message={toast.message}
+        dotColor={theme.dot}
+      />
+
+      {showOnboarding ? (
+        <OnboardingFlow
+          themeId={themeId}
+          topic={topic}
+          onSelectTheme={(id) => void handleSelectTheme(id)}
+          onChangeTopic={(t) => void handleChangeTopic(t)}
+          onFinish={() => void handleFinishOnboarding()}
+        />
+      ) : (
+        <KeyboardAvoidingView
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
+          style={styles.root}
+        >
+          <LinearGradient
+            colors={[theme.glowTint, "transparent"]}
+            style={StyleSheet.absoluteFill}
+            start={{ x: 0.5, y: 0 }}
+            end={{ x: 0.5, y: 0.45 }}
+            pointerEvents="none"
+          />
+
+          {/* Top App Header */}
+          <View style={[styles.topHeader, { paddingTop: insets.top + 10 }]}>
+            <View style={styles.brandGroup}>
+              <View style={styles.brandRing} />
+              <Text style={styles.brandTitle}>hoff</Text>
+              <View style={styles.livePill}>
+                <View
+                  style={[styles.liveDot, { backgroundColor: theme.dot }]}
+                />
+                <Text style={styles.liveLabel}>
+                  {Platform.OS === "android"
+                    ? syncStatus?.sseConnected
+                      ? "LIVE"
+                      : syncStatus?.serviceRunning
+                        ? "SYNCING"
+                        : "IDLE"
+                    : "SYNC"}
+                </Text>
+              </View>
+            </View>
+
+            <View style={styles.headerActions}>
+              <View style={styles.swatchRow}>
+                {THEME_ORDER.map((id) => (
+                  <Pressable
+                    key={id}
+                    onPress={() => void handleSelectTheme(id)}
+                    style={[
+                      styles.miniSwatchWrap,
+                      id === themeId && styles.miniSwatchActive,
+                    ]}
+                  >
+                    <LinearGradient
+                      colors={ATMOSPHERES[id].gradient}
+                      style={styles.miniSwatch}
+                    />
+                  </Pressable>
+                ))}
+              </View>
+
+              <Pressable
+                onPress={() => setShowOnboarding(true)}
+                style={styles.tourBtn}
+              >
+                <Text style={styles.tourBtnText}>Setup</Text>
+              </Pressable>
+            </View>
+          </View>
+
+          <View style={styles.topicStrip}>
+            <Text style={styles.topicStripText}>ntfy.sh/{topic}</Text>
+            <Pressable
+              onPress={() => {
+                const sample: MobileHandoffItem = items[0] ?? {
+                  id: "preview",
+                  kind: "youtube_handoff",
+                  payload: "https://youtu.be/dQw4w9WgXcQ",
+                  timestampSec: Math.floor(Date.now() / 1000),
+                };
+                showBigNotification(sample);
+                void presentHandoffNotification(sample);
+              }}
+              hitSlop={8}
+            >
+              <Text style={styles.topicStripCount}>
+                {items.length} {items.length === 1 ? "handoff" : "handoffs"} · Test Alert
+              </Text>
+            </Pressable>
+          </View>
+
+          {Platform.OS === "android" &&
+            syncStatus &&
+            (!syncStatus.notificationsEnabled ||
+              !syncStatus.serviceRunning ||
+              !syncStatus.batteryUnrestricted) && (
+              <Pressable
+                onPress={() => {
+                  if (!syncStatus.notificationsEnabled) {
+                    void openAppNotificationSettings();
+                  } else if (!syncStatus.serviceRunning) {
+                    void startNativeBackgroundSync(topic).then(() => {
+                      void refreshSyncStatus();
+                    });
+                  } else if (!syncStatus.batteryUnrestricted) {
+                    void requestBatteryOptimizationExemption();
+                  }
+                }}
+                style={styles.syncAlertBar}
+              >
+                <Text style={styles.syncAlertText}>
+                  {!syncStatus.notificationsEnabled
+                    ? "Notifications are off — tap to enable instant alerts"
+                    : !syncStatus.serviceRunning
+                      ? "Background listener is stopped — tap to start live sync"
+                      : "Battery saver may pause alerts — tap to allow background sync"}
+                </Text>
+              </Pressable>
+            )}
+
+          {/* Feed */}
+          <FlatList
+            data={items}
+            keyExtractor={(it) => it.id}
+            initialNumToRender={10}
+            maxToRenderPerBatch={8}
+            windowSize={7}
+            removeClippedSubviews
+            contentContainerStyle={[
+              styles.listContent,
+              { paddingBottom: 150 + insets.bottom },
+            ]}
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={() => void syncFeed(true)}
+                tintColor={PALETTE.inkSecondary}
+              />
+            }
+            ListEmptyComponent={
+              <View style={styles.emptyCard}>
+                <Text style={styles.emptyTitle}>Standing by</Text>
+                <Text style={styles.emptySub}>
+                  Share links, photos, or files to hoff from any app, press
+                  Ctrl+Alt+B on your PC, or paste anything below.
+                </Text>
+              </View>
+            }
+            renderItem={({ item }) => (
+              <Pressable
+                onPress={() => void handleItemPress(item)}
+                style={({ pressed }) => [
+                  styles.itemCard,
+                  pressed && styles.itemCardPressed,
+                ]}
+              >
+                <View style={styles.itemMeta}>
+                  <View style={styles.badge}>
+                    <Text style={styles.badgeText}>
+                      {item.fromSelf
+                        ? `SENT · ${KIND_LABEL[item.kind]}`
+                        : KIND_LABEL[item.kind]}
+                    </Text>
+                  </View>
+                  <Text style={styles.itemTime}>
+                    {formatRelativeTime(item.timestampSec)}
+                  </Text>
+                </View>
+
+                {item.kind === "image_handoff" && item.attachmentUrl ? (
+                  <View style={styles.imagePreviewWrap}>
+                    <Image
+                      source={{ uri: item.attachmentUrl }}
+                      style={styles.imagePreview}
+                      resizeMode="cover"
+                    />
+                    <Text style={styles.imageMetaText}>{item.payload}</Text>
+                  </View>
+                ) : (
+                  <Text numberOfLines={3} style={styles.itemPayload}>
+                    {item.kind === "youtube_handoff" ||
+                    item.kind === "url_handoff"
+                      ? formatDisplayUrl(item.payload)
+                      : item.payload}
+                  </Text>
+                )}
+
+                <Text style={styles.itemHint}>
+                  {item.kind === "youtube_handoff"
+                    ? "Tap to open in YouTube ↗"
+                    : item.kind === "url_handoff"
+                      ? "Tap to open link ↗"
+                      : item.kind === "image_handoff"
+                        ? "Tap to inspect image"
+                        : item.kind === "file_handoff"
+                          ? "Tap to download & save file ↓"
+                          : "Tap to copy text"}
+                </Text>
+              </Pressable>
+            )}
+          />
+
+          {/* Floating Glass Composer Dock */}
+          <BlurView
+            intensity={45}
+            tint="dark"
+            style={[
+              styles.composerDock,
+              { paddingBottom: Math.max(insets.bottom, 12) + 6 },
+            ]}
+          >
+            <View style={styles.inputRow}>
+              <TextInput
+                value={draft}
+                onChangeText={setDraft}
+                placeholder="Type text or paste any link..."
+                placeholderTextColor={PALETTE.inkMuted}
+                returnKeyType="send"
+                onSubmitEditing={() => void handleSendText()}
+                style={styles.composerInput}
+              />
+              <Pressable
+                disabled={!draft.trim() || sending}
+                onPress={() => void handleSendText()}
+                style={({ pressed }) => [
+                  styles.sendBtn,
+                  (!draft.trim() || sending) && styles.sendBtnDisabled,
+                  pressed && { opacity: 0.85 },
+                ]}
+              >
+                <Text style={styles.sendBtnText}>Send</Text>
+              </Pressable>
+            </View>
+
+            <View style={styles.quickActionRow}>
+              <Pressable
+                disabled={sending}
+                onPress={() => void handlePasteAndSend()}
+                style={styles.quickPill}
+              >
+                <Text style={styles.quickPillText}>Paste &amp; Send</Text>
+              </Pressable>
+              <Pressable
+                disabled={sending}
+                onPress={() => void handlePickImage()}
+                style={styles.quickPill}
+              >
+                <Text style={styles.quickPillText}>Photo</Text>
+              </Pressable>
+              <Pressable
+                disabled={sending}
+                onPress={() => void handlePickFile()}
+                style={styles.quickPill}
+              >
+                <Text style={styles.quickPillText}>Send File</Text>
+              </Pressable>
+            </View>
+          </BlurView>
+        </KeyboardAvoidingView>
+      )}
+
+      <ImageLightbox
+        uri={lightboxItem?.attachmentUrl ?? null}
+        caption={lightboxItem?.payload}
+        onClose={() => setLightboxItem(null)}
+      />
+    </View>
+  );
+}
+
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { errorMessage: string | null }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { errorMessage: null };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { errorMessage: error?.message || "Unexpected startup error" };
+  }
+
+  render() {
+    if (this.state.errorMessage) {
+      return (
+        <View
+          style={[
+            styles.root,
+            { alignItems: "center", justifyContent: "center", padding: 24 },
+          ]}
+        >
+          <Text style={styles.emptyTitle}>hoff hit an error</Text>
+          <Text style={[styles.emptySub, { textAlign: "center" }]}>
+            {this.state.errorMessage}
+          </Text>
+        </View>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+export default function App() {
+  return (
+    <SafeAreaProvider>
+      <AppErrorBoundary>
+        <HoffMobileScreen />
+      </AppErrorBoundary>
+    </SafeAreaProvider>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+    backgroundColor: PALETTE.paper,
+  },
+  topHeader: {
+    paddingHorizontal: 18,
+    paddingBottom: 10,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  brandGroup: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  brandRing: {
+    width: 13,
+    height: 13,
+    borderRadius: 999,
+    borderWidth: 2.2,
+    borderColor: PALETTE.ink,
+  },
+  brandTitle: {
+    fontSize: 18,
+    fontWeight: "600",
+    letterSpacing: -0.5,
+    color: PALETTE.ink,
+  },
+  livePill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    backgroundColor: "rgba(237, 235, 229, 0.06)",
+    borderWidth: 1,
+    borderColor: "rgba(237, 235, 229, 0.08)",
+  },
+  liveDot: {
+    width: 5,
+    height: 5,
+    borderRadius: 999,
+  },
+  liveLabel: {
+    fontFamily: Platform.select({ ios: "Menlo", android: "monospace" }),
+    fontSize: 9.5,
+    letterSpacing: 0.9,
+    color: PALETTE.inkSecondary,
+  },
+  headerActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  swatchRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  miniSwatchWrap: {
+    padding: 2,
+    borderRadius: 999,
+  },
+  miniSwatchActive: {
+    borderWidth: 1.5,
+    borderColor: PALETTE.ink,
+  },
+  miniSwatch: {
+    width: 13,
+    height: 13,
+    borderRadius: 999,
+  },
+  tourBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: "rgba(237, 235, 229, 0.06)",
+    borderWidth: 1,
+    borderColor: "rgba(237, 235, 229, 0.09)",
+  },
+  tourBtnText: {
+    fontSize: 11.5,
+    color: PALETTE.inkSecondary,
+  },
+  topicStrip: {
+    paddingHorizontal: 18,
+    paddingBottom: 10,
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  topicStripText: {
+    fontFamily: Platform.select({ ios: "Menlo", android: "monospace" }),
+    fontSize: 11,
+    color: PALETTE.inkMuted,
+  },
+  topicStripCount: {
+    fontFamily: Platform.select({ ios: "Menlo", android: "monospace" }),
+    fontSize: 11,
+    color: PALETTE.inkMuted,
+  },
+  syncAlertBar: {
+    marginHorizontal: 16,
+    marginBottom: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 12,
+    backgroundColor: "rgba(244, 193, 92, 0.12)",
+    borderWidth: 1,
+    borderColor: "rgba(244, 193, 92, 0.35)",
+  },
+  syncAlertText: {
+    fontSize: 12,
+    fontWeight: "500",
+    color: "#f4c15c",
+  },
+  listContent: {
+    paddingHorizontal: 16,
+    gap: 10,
+  },
+  emptyCard: {
+    marginTop: 28,
+    borderRadius: 20,
+    padding: 22,
+    backgroundColor: PALETTE.surface,
+    borderWidth: 1,
+    borderColor: PALETTE.line,
+  },
+  emptyTitle: {
+    fontSize: 16,
+    fontWeight: "600",
+    color: PALETTE.ink,
+  },
+  emptySub: {
+    marginTop: 6,
+    fontSize: 13.5,
+    lineHeight: 20,
+    color: PALETTE.inkSecondary,
+  },
+  itemCard: {
+    borderRadius: 18,
+    padding: 14,
+    backgroundColor: PALETTE.surface,
+    borderWidth: 1,
+    borderColor: PALETTE.lineStrong,
+    gap: 8,
+  },
+  itemCardPressed: {
+    backgroundColor: PALETTE.surfaceRaised,
+  },
+  itemMeta: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  badge: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    backgroundColor: "rgba(237, 235, 229, 0.06)",
+  },
+  badgeText: {
+    fontFamily: Platform.select({ ios: "Menlo", android: "monospace" }),
+    fontSize: 9.5,
+    letterSpacing: 1,
+    color: PALETTE.inkSecondary,
+  },
+  itemTime: {
+    fontFamily: Platform.select({ ios: "Menlo", android: "monospace" }),
+    fontSize: 11,
+    color: PALETTE.inkMuted,
+  },
+  itemPayload: {
+    fontSize: 14,
+    lineHeight: 20,
+    color: PALETTE.ink,
+  },
+  itemHint: {
+    fontSize: 11.5,
+    color: PALETTE.inkMuted,
+  },
+  imagePreviewWrap: {
+    gap: 8,
+  },
+  imagePreview: {
+    width: "100%",
+    height: 168,
+    borderRadius: 12,
+    backgroundColor: PALETTE.paper,
+  },
+  imageMetaText: {
+    fontFamily: Platform.select({ ios: "Menlo", android: "monospace" }),
+    fontSize: 11,
+    color: PALETTE.inkSecondary,
+  },
+  composerDock: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    bottom: 0,
+    paddingTop: 12,
+    paddingHorizontal: 16,
+    borderTopWidth: 1,
+    borderTopColor: "rgba(237, 235, 229, 0.1)",
+    backgroundColor: "rgba(10, 10, 9, 0.85)",
+    gap: 9,
+  },
+  inputRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  composerInput: {
+    flex: 1,
+    height: 42,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    backgroundColor: PALETTE.surface,
+    borderWidth: 1,
+    borderColor: PALETTE.lineStrong,
+    fontSize: 14,
+    color: PALETTE.ink,
+  },
+  sendBtn: {
+    height: 42,
+    paddingHorizontal: 18,
+    borderRadius: 14,
+    backgroundColor: PALETTE.ink,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  sendBtnDisabled: {
+    opacity: 0.35,
+  },
+  sendBtnText: {
+    fontSize: 13.5,
+    fontWeight: "600",
+    color: PALETTE.paper,
+  },
+  quickActionRow: {
+    flexDirection: "row",
+    gap: 8,
+  },
+  quickPill: {
+    height: 32,
+    paddingHorizontal: 13,
+    borderRadius: 999,
+    backgroundColor: "rgba(237, 235, 229, 0.07)",
+    borderWidth: 1,
+    borderColor: "rgba(237, 235, 229, 0.1)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  quickPillText: {
+    fontSize: 12,
+    fontWeight: "500",
+    color: PALETTE.inkSecondary,
+  },
+});

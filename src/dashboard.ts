@@ -1,0 +1,966 @@
+import "./style.css";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import {
+  ATMOSPHERE_THEMES,
+  THEME_ORDER,
+  type ThemeId,
+  resolveTheme,
+} from "./theme";
+
+interface HandoffRecord {
+  kind: string;
+  payload: string;
+  timestampMs: number;
+  direction?: string;
+  actionUrl?: string;
+}
+
+interface DashboardSnapshot {
+  firstRun: boolean;
+  youtubeEnabled: boolean;
+  receiveEnabled: boolean;
+  receiveConnected: boolean;
+  autoCopyInbound: boolean;
+  theme: string;
+  clipboardShortcut: string;
+  ntfyTopic: string;
+  history: HandoffRecord[];
+}
+
+interface HandoffEventPayload {
+  type: string;
+  payload: string;
+  tag?: string;
+  actionUrl?: string;
+}
+
+type WorkspaceView = "overview" | "actions" | "activity";
+
+interface CommandItem {
+  id: string;
+  label: string;
+  hint: string;
+  run: () => void | Promise<void>;
+}
+
+const HANDOFF_EVENT = "hoff://handoff";
+const STATUS_EVENT = "hoff://status";
+const FOCUS_COMPOSE_EVENT = "hoff://focus-compose";
+const REFRESH_EVENT = "hoff://refresh";
+const TOTAL_STEPS = 4;
+
+const KIND_BADGE: Record<string, string> = {
+  youtube_handoff: "YT",
+  url_handoff: "LINK",
+  text_handoff: "TEXT",
+  image_handoff: "IMG",
+  file_handoff: "FILE",
+};
+
+const ambientLayer = document.getElementById("ambient-layer");
+const heroHalo = document.getElementById("hero-halo");
+
+const onboardingStage = document.getElementById("onboarding-stage");
+const workspaceStage = document.getElementById("workspace-stage");
+const stepDotsEl = document.getElementById("step-dots");
+const onboardingThemesEl = document.getElementById("onboarding-themes");
+const btnSkipOnboarding = document.getElementById("btn-skip-onboarding");
+const btnOnboardingHide = document.getElementById("btn-onboarding-hide");
+const btnStepBack = document.getElementById("btn-step-back");
+const btnStepNext = document.getElementById("btn-step-next");
+const stepNextLabel = document.getElementById("step-next-label");
+const btnDemoFire = document.getElementById("btn-demo-fire");
+const demoStatusPill = document.getElementById("demo-status-pill");
+const demoPayloadUrl = document.getElementById("demo-payload-url");
+
+const railThemesEl = document.getElementById("rail-themes");
+const railStatusDot = document.getElementById("rail-status-dot");
+const railStatusText = document.getElementById("rail-status-text");
+const activityCountEl = document.getElementById("activity-count");
+const statCountEl = document.getElementById("stat-count");
+const overviewRecentEl = document.getElementById("overview-recent");
+const activityListEl = document.getElementById("activity-list");
+const overviewTopicEl = document.getElementById("overview-topic");
+const actionsTopicUrlEl = document.getElementById("actions-topic-url");
+
+const composeInput = document.getElementById(
+  "compose-input",
+) as HTMLInputElement | null;
+const btnComposeSend = document.getElementById("btn-compose-send");
+const btnSendClipboard = document.getElementById("btn-send-clipboard");
+const btnSendFile = document.getElementById("btn-send-file");
+const composeFeedback = document.getElementById("compose-feedback");
+const btnActionsTest = document.getElementById("btn-actions-test");
+const btnCopyTopic = document.getElementById("btn-copy-topic");
+const btnToggleYoutube = document.getElementById("btn-toggle-youtube");
+const toggleKnob = document.getElementById("toggle-knob");
+const actionYtPill = document.getElementById("action-yt-pill");
+const btnToggleReceive = document.getElementById("btn-toggle-receive");
+const receiveKnob = document.getElementById("receive-knob");
+const btnToggleAutocopy = document.getElementById("btn-toggle-autocopy");
+const autocopyKnob = document.getElementById("autocopy-knob");
+const btnReplayOnboarding = document.getElementById("btn-replay-onboarding");
+const shortcutPresetsEl = document.getElementById("shortcut-presets");
+const shortcutFeedbackEl = document.getElementById("shortcut-feedback");
+const btnSeeAll = document.getElementById("btn-see-all");
+const btnRailHide = document.getElementById("btn-rail-hide");
+const btnWsHide = document.getElementById("btn-ws-hide");
+const btnRailQuit = document.getElementById("btn-rail-quit");
+
+const commandInput = document.getElementById(
+  "command-input",
+) as HTMLInputElement | null;
+const commandMenu = document.getElementById("command-menu");
+
+let currentStep = 0;
+let activeView: WorkspaceView = "overview";
+let currentTheme: ThemeId = "aurora";
+let clipboardShortcut = "ctrl+alt+b";
+let youtubeEnabled = true;
+let receiveEnabled = true;
+let receiveConnected = false;
+let autoCopyInbound = true;
+let ntfyTopic = "hoff_dev_sandbox_99";
+let historyItems: HandoffRecord[] = [];
+let inOnboarding = false;
+let commandIndex = 0;
+let composeFeedbackTimer: number | undefined;
+
+function formatTime(tsMs: number): string {
+  return new Date(tsMs).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
+function formatShortUrl(raw: string): string {
+  return raw.replace(/^https?:\/\/(www\.)?/i, "");
+}
+
+function applyTheme(themeId: string): void {
+  const theme = resolveTheme(themeId);
+  currentTheme = theme.id;
+
+  if (ambientLayer) {
+    ambientLayer.style.background = theme.ambientGlow;
+  }
+  if (heroHalo) {
+    heroHalo.style.background = theme.swatch;
+  }
+
+  renderThemePickers();
+  renderDaemonStatus();
+}
+
+async function selectTheme(themeId: ThemeId): Promise<void> {
+  applyTheme(themeId);
+  await invoke("set_theme", { theme: themeId });
+}
+
+function renderThemePickers(): void {
+  if (onboardingThemesEl) {
+    onboardingThemesEl.replaceChildren();
+    for (const id of THEME_ORDER) {
+      const t = ATMOSPHERE_THEMES[id];
+      const active = id === currentTheme;
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = `rounded-xl p-3 text-left border transition-all cursor-pointer flex items-center gap-3 ${
+        active
+          ? "bg-white/[0.08] border-[#edebe5]/40 shadow-[0_8px_24px_rgba(0,0,0,0.35)]"
+          : "bg-[#121210] border-[#262521] hover:border-[#3c3a35]"
+      }`;
+
+      const swatch = document.createElement("span");
+      swatch.className =
+        "w-8 h-8 rounded-lg shrink-0 border border-white/15 shadow-inner";
+      swatch.style.background = t.swatch;
+
+      const meta = document.createElement("div");
+      meta.className = "min-w-0";
+
+      const title = document.createElement("div");
+      title.className = "text-[12.5px] font-medium text-[#edebe5]";
+      title.textContent = t.name;
+
+      const sub = document.createElement("div");
+      sub.className = "text-[11px] text-[#858379] truncate";
+      sub.textContent = t.subtitle;
+
+      meta.append(title, sub);
+      card.append(swatch, meta);
+      card.addEventListener("click", () => void selectTheme(id));
+      onboardingThemesEl.appendChild(card);
+    }
+  }
+
+  if (railThemesEl) {
+    railThemesEl.replaceChildren();
+    for (const id of THEME_ORDER) {
+      const t = ATMOSPHERE_THEMES[id];
+      const active = id === currentTheme;
+      const dot = document.createElement("button");
+      dot.type = "button";
+      dot.title = t.name;
+      dot.className = `w-4 h-4 rounded-full transition-transform cursor-pointer ${
+        active
+          ? "ring-2 ring-[#edebe5]/80 ring-offset-2 ring-offset-[#0a0a09] scale-110"
+          : "opacity-65 hover:opacity-100"
+      }`;
+      dot.style.background = t.swatch;
+      dot.addEventListener("click", () => void selectTheme(id));
+      railThemesEl.appendChild(dot);
+    }
+  }
+}
+
+function applySwitchVisual(
+  btn: HTMLElement | null,
+  knob: HTMLElement | null,
+  enabled: boolean,
+  dotColor: string,
+): void {
+  if (!btn || !knob) return;
+  btn.setAttribute("aria-checked", String(enabled));
+  if (enabled) {
+    btn.style.backgroundColor = `${dotColor}cc`;
+    knob.classList.remove("translate-x-[3px]");
+    knob.classList.add("translate-x-[21px]");
+  } else {
+    btn.style.backgroundColor = "rgba(255,255,255,0.1)";
+    knob.classList.remove("translate-x-[21px]");
+    knob.classList.add("translate-x-[3px]");
+  }
+}
+
+function renderDaemonStatus(): void {
+  const theme = resolveTheme(currentTheme);
+
+  if (railStatusDot && railStatusText) {
+    if (receiveEnabled && receiveConnected) {
+      railStatusDot.style.backgroundColor = theme.dot;
+      railStatusDot.style.boxShadow = `0 0 8px ${theme.dot}aa`;
+      railStatusText.textContent = "Listening";
+    } else if (youtubeEnabled || receiveEnabled) {
+      railStatusDot.style.backgroundColor = theme.dot;
+      railStatusDot.style.boxShadow = "none";
+      railStatusText.textContent = receiveEnabled ? "Connecting" : "Active";
+    } else {
+      railStatusDot.style.backgroundColor = "#6e6c65";
+      railStatusDot.style.boxShadow = "none";
+      railStatusText.textContent = "Paused";
+    }
+  }
+
+  applySwitchVisual(btnToggleYoutube, toggleKnob, youtubeEnabled, theme.dot);
+  applySwitchVisual(btnToggleReceive, receiveKnob, receiveEnabled, theme.dot);
+  applySwitchVisual(
+    btnToggleAutocopy,
+    autocopyKnob,
+    autoCopyInbound,
+    theme.dot,
+  );
+
+  if (actionYtPill) {
+    actionYtPill.textContent = youtubeEnabled ? "Enabled" : "Paused";
+    actionYtPill.style.color = youtubeEnabled ? theme.dot : "#858379";
+  }
+}
+
+function renderHistoryRow(item: HandoffRecord): HTMLDivElement {
+  const row = document.createElement("div");
+  row.className =
+    "w-full px-3.5 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-white/[0.04] transition-colors cursor-pointer";
+  row.title = item.actionUrl
+    ? "Click to copy · Open to launch in browser"
+    : "Click to copy";
+
+  const left = document.createElement("div");
+  left.className = "min-w-0 flex items-center gap-2.5";
+
+  const tag = document.createElement("span");
+  tag.className =
+    "font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/[0.05] text-[#a3a199] shrink-0";
+  const prefix = item.direction === "inbound" ? "↓ " : "";
+  tag.textContent = `${prefix}${KIND_BADGE[item.kind] ?? "HOFF"}`;
+
+  const url = document.createElement("span");
+  url.className = "font-mono text-[11.5px] text-[#edebe5] truncate";
+  url.textContent =
+    item.kind === "youtube_handoff" || item.kind === "url_handoff"
+      ? formatShortUrl(item.payload)
+      : item.payload;
+
+  const right = document.createElement("div");
+  right.className = "flex items-center gap-2 shrink-0";
+
+  if (item.actionUrl) {
+    const openBtn = document.createElement("button");
+    openBtn.type = "button";
+    openBtn.className =
+      "font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/[0.07] hover:bg-white/[0.14] text-[#edebe5] transition-colors cursor-pointer";
+    openBtn.textContent =
+      item.kind === "file_handoff" || item.kind === "image_handoff"
+        ? "Open ↓"
+        : "Open ↗";
+    openBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      void invoke("open_external_url", { url: item.actionUrl });
+    });
+    right.appendChild(openBtn);
+  }
+
+  const time = document.createElement("span");
+  time.className = "font-mono text-[10.5px] text-[#6e6c65] shrink-0";
+  time.textContent = formatTime(item.timestampMs);
+
+  left.append(tag, url);
+  right.appendChild(time);
+  row.append(left, right);
+
+  row.addEventListener("click", async () => {
+    const copyValue = item.actionUrl ?? item.payload;
+    try {
+      await navigator.clipboard.writeText(copyValue);
+      time.textContent = "Copied";
+    } catch {
+      time.textContent = "Copy failed";
+    }
+    window.setTimeout(() => {
+      time.textContent = formatTime(item.timestampMs);
+    }, 1200);
+  });
+
+  return row;
+}
+
+function renderHistory(): void {
+  const countStr = String(historyItems.length);
+  if (activityCountEl) activityCountEl.textContent = countStr;
+  if (statCountEl) statCountEl.textContent = countStr;
+
+  const targets: Array<{ el: HTMLElement | null; limit: number }> = [
+    { el: overviewRecentEl, limit: 3 },
+    { el: activityListEl, limit: 12 },
+  ];
+
+  for (const { el, limit } of targets) {
+    if (!el) continue;
+    el.replaceChildren();
+    if (historyItems.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "px-4 py-5 text-[12px] text-[#6e6c65] text-center";
+      empty.textContent = "Waiting for a YouTube link on your clipboard...";
+      el.appendChild(empty);
+      continue;
+    }
+
+    for (const item of historyItems.slice(0, limit)) {
+      el.appendChild(renderHistoryRow(item));
+    }
+  }
+}
+
+function renderOnboardingStep(): void {
+  if (!onboardingStage) return;
+
+  const sections = onboardingStage.querySelectorAll<HTMLElement>("[data-step]");
+  sections.forEach((sec) => {
+    const idx = Number(sec.dataset.step);
+    if (idx === currentStep) {
+      sec.classList.remove("hidden");
+    } else {
+      sec.classList.add("hidden");
+    }
+  });
+
+  if (stepDotsEl) {
+    stepDotsEl.replaceChildren();
+    for (let i = 0; i < TOTAL_STEPS; i++) {
+      const dot = document.createElement("button");
+      dot.type = "button";
+      dot.className = `h-1.5 rounded-full transition-all cursor-pointer ${
+        i === currentStep
+          ? "w-5 bg-[#edebe5]"
+          : i < currentStep
+            ? "w-1.5 bg-[#edebe5]/45"
+            : "w-1.5 bg-[#edebe5]/15"
+      }`;
+      dot.addEventListener("click", () => {
+        currentStep = i;
+        renderOnboardingStep();
+      });
+      stepDotsEl.appendChild(dot);
+    }
+  }
+
+  if (btnStepBack) {
+    if (currentStep === 0) {
+      btnStepBack.classList.add("invisible");
+    } else {
+      btnStepBack.classList.remove("invisible");
+    }
+  }
+
+  if (stepNextLabel) {
+    stepNextLabel.textContent =
+      currentStep === TOTAL_STEPS - 1 ? "Enter hoff" : "Continue";
+  }
+}
+
+function switchStage(showOnboarding: boolean): void {
+  inOnboarding = showOnboarding;
+  if (showOnboarding) {
+    currentStep = 0;
+    workspaceStage?.classList.add("hidden");
+    onboardingStage?.classList.remove("hidden");
+    renderOnboardingStep();
+  } else {
+    onboardingStage?.classList.add("hidden");
+    workspaceStage?.classList.remove("hidden");
+    setWorkspaceView(activeView);
+  }
+}
+
+function setWorkspaceView(view: WorkspaceView): void {
+  activeView = view;
+
+  document.querySelectorAll<HTMLElement>("[data-nav]").forEach((btn) => {
+    const match = btn.dataset.nav === view;
+    if (match) {
+      btn.classList.add("bg-white/[0.08]", "text-[#edebe5]");
+      btn.classList.remove("text-[#858379]", "hover:bg-white/[0.04]");
+    } else {
+      btn.classList.remove("bg-white/[0.08]", "text-[#edebe5]");
+      btn.classList.add("text-[#858379]", "hover:bg-white/[0.04]");
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-view]").forEach((sec) => {
+    if (sec.dataset.view === view) {
+      sec.classList.remove("hidden");
+    } else {
+      sec.classList.add("hidden");
+    }
+  });
+}
+
+async function finishOnboarding(): Promise<void> {
+  await invoke("acknowledge_welcome");
+  switchStage(false);
+}
+
+async function fireTestHandoff(
+  button?: HTMLElement | null,
+  idleText = "Send Test",
+): Promise<void> {
+  if (button) button.textContent = "Sending...";
+  try {
+    await invoke("trigger_test_handoff");
+    if (button) button.textContent = "Sent";
+  } catch {
+    if (button) button.textContent = "Error";
+  }
+  if (button) {
+    window.setTimeout(() => {
+      button.textContent = idleText;
+    }, 1800);
+  }
+}
+
+async function toggleYoutubeSync(): Promise<void> {
+  youtubeEnabled = !youtubeEnabled;
+  renderDaemonStatus();
+  await invoke("set_youtube_enabled", { enabled: youtubeEnabled });
+}
+
+async function copyTopicUrl(button?: HTMLElement | null): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(`https://ntfy.sh/${ntfyTopic}`);
+    if (button) {
+      const prev = button.textContent ?? "Copy URL";
+      button.textContent = "Copied";
+      window.setTimeout(() => {
+        button.textContent = prev;
+      }, 1500);
+    }
+  } catch {
+    if (button) button.textContent = "Copy failed";
+  }
+}
+
+function setComposeFeedback(message: string, accent = false): void {
+  if (!composeFeedback) return;
+  if (composeFeedbackTimer !== undefined) {
+    window.clearTimeout(composeFeedbackTimer);
+  }
+  composeFeedback.textContent = message;
+  composeFeedback.style.color = accent
+    ? resolveTheme(currentTheme).dot
+    : "#858379";
+  composeFeedbackTimer = window.setTimeout(() => {
+    composeFeedbackTimer = undefined;
+    if (composeFeedback) {
+      composeFeedback.textContent = "Text, link, image, or drop any file";
+      composeFeedback.style.color = "#858379";
+    }
+  }, 2200);
+}
+
+async function pickAndSendFile(): Promise<void> {
+  setComposeFeedback("Choose a file...");
+  try {
+    const summary = await invoke<string | null>("pick_and_send_file");
+    if (!summary) {
+      setComposeFeedback("Text, link, image, or drop any file");
+      return;
+    }
+    setComposeFeedback(`Sent · ${summary}`, true);
+  } catch {
+    setComposeFeedback("File handoff failed");
+  }
+}
+
+async function submitComposeInput(): Promise<void> {
+  const raw = composeInput?.value.trim() ?? "";
+  if (!raw) {
+    await sendClipboardNow();
+    return;
+  }
+
+  if (btnComposeSend) btnComposeSend.textContent = "Sending...";
+  try {
+    const kind = await invoke<string>("send_manual_handoff", { input: raw });
+    if (composeInput) composeInput.value = "";
+    const badge = KIND_BADGE[kind] ?? "HOFF";
+    setComposeFeedback(`Sent · ${badge}`, true);
+  } catch {
+    setComposeFeedback("Failed to send");
+  } finally {
+    if (btnComposeSend) btnComposeSend.textContent = "Send";
+  }
+}
+
+async function sendClipboardNow(): Promise<void> {
+  setComposeFeedback("Reading clipboard...");
+  try {
+    const kind = await invoke<string>("send_clipboard_handoff");
+    const badge = KIND_BADGE[kind] ?? "HOFF";
+    setComposeFeedback(`Sent clipboard · ${badge}`, true);
+  } catch {
+    setComposeFeedback("Clipboard empty");
+  }
+}
+
+const SHORTCUT_LABELS: Record<string, string> = {
+  "ctrl+alt+b": "Ctrl+Alt+B",
+  "ctrl+alt+v": "Ctrl+Alt+V",
+  "ctrl+shift+y": "Ctrl+Shift+Y",
+  "ctrl+shift+j": "Ctrl+Shift+J",
+};
+
+function renderShortcuts(): void {
+  const display = SHORTCUT_LABELS[clipboardShortcut] ?? "Ctrl+Alt+B";
+  document.querySelectorAll<HTMLElement>(".shortcut-badge").forEach((el) => {
+    el.textContent = display;
+  });
+
+  if (!shortcutPresetsEl) return;
+  shortcutPresetsEl.replaceChildren();
+
+  for (const [key, label] of Object.entries(SHORTCUT_LABELS)) {
+    const active = key === clipboardShortcut;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = label;
+    btn.className = `font-mono text-[10px] px-2 py-1 rounded-md border transition-colors cursor-pointer ${
+      active
+        ? "bg-[#edebe5] text-[#0a0a09] border-[#edebe5] font-medium"
+        : "bg-white/[0.04] text-[#a3a199] border-white/[0.08] hover:text-[#edebe5]"
+    }`;
+    btn.addEventListener("click", async () => {
+      try {
+        const updated = await invoke<string>("set_clipboard_shortcut", {
+          shortcut: key,
+        });
+        clipboardShortcut = updated;
+        renderShortcuts();
+        if (shortcutFeedbackEl) shortcutFeedbackEl.textContent = "Updated";
+      } catch {
+        if (shortcutFeedbackEl) {
+          shortcutFeedbackEl.textContent = "Conflict with OS/app";
+        }
+      }
+    });
+    shortcutPresetsEl.appendChild(btn);
+  }
+}
+
+function getCommands(): CommandItem[] {
+  const shortcutLabel = SHORTCUT_LABELS[clipboardShortcut] ?? "Ctrl+Alt+B";
+  return [
+    {
+      id: "clipboard",
+      label: "Send current clipboard now",
+      hint: shortcutLabel,
+      run: () => sendClipboardNow(),
+    },
+    {
+      id: "file",
+      label: "Send a file to phone...",
+      hint: "File",
+      run: () => pickAndSendFile(),
+    },
+    {
+      id: "compose",
+      label: "Focus Quick Send composer",
+      hint: "Ctrl+Alt+Space",
+      run: () => {
+        setWorkspaceView("overview");
+        composeInput?.focus();
+      },
+    },
+    {
+      id: "preview",
+      label: "Fire test YouTube handoff",
+      hint: "ntfy.sh",
+      run: () => fireTestHandoff(btnActionsTest, "Send Test"),
+    },
+    {
+      id: "toggle",
+      label: youtubeEnabled
+        ? "Pause YouTube clipboard watcher"
+        : "Resume YouTube clipboard watcher",
+      hint: youtubeEnabled ? "Active" : "Paused",
+      run: () => toggleYoutubeSync(),
+    },
+    {
+      id: "copy",
+      label: "Copy ntfy.sh topic URL",
+      hint: ntfyTopic,
+      run: () => copyTopicUrl(btnCopyTopic),
+    },
+    {
+      id: "actions",
+      label: "Go to Actions",
+      hint: "View",
+      run: () => setWorkspaceView("actions"),
+    },
+    {
+      id: "activity",
+      label: "Go to Activity",
+      hint: "View",
+      run: () => setWorkspaceView("activity"),
+    },
+    {
+      id: "tour",
+      label: "Replay welcome onboarding",
+      hint: "Tour",
+      run: async () => {
+        await invoke("reset_onboarding");
+        switchStage(true);
+      },
+    },
+    {
+      id: "hide",
+      label: "Hide hoff to system tray",
+      hint: "Tray",
+      run: () => invoke("hide_dashboard"),
+    },
+    {
+      id: "quit",
+      label: "Quit hoff daemon",
+      hint: "Exit",
+      run: () => invoke("quit_daemon"),
+    },
+  ];
+}
+
+function getFilteredCommands(): CommandItem[] {
+  const query = commandInput?.value.trim().toLowerCase() ?? "";
+  const all = getCommands();
+  if (!query) return all;
+  return all.filter(
+    (cmd) =>
+      cmd.label.toLowerCase().includes(query) ||
+      cmd.hint.toLowerCase().includes(query),
+  );
+}
+
+function renderCommandMenu(open: boolean): void {
+  if (!commandMenu) return;
+  if (!open) {
+    commandMenu.classList.add("hidden");
+    return;
+  }
+
+  const items = getFilteredCommands();
+  if (commandIndex >= items.length) commandIndex = 0;
+
+  commandMenu.replaceChildren();
+  if (items.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "px-3 py-2 text-[11.5px] text-[#6e6c65]";
+    empty.textContent = "No matching commands";
+    commandMenu.appendChild(empty);
+  } else {
+    items.forEach((cmd, idx) => {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = `w-full px-2.5 py-1.5 rounded-lg flex items-center justify-between text-[12px] text-left cursor-pointer transition-colors ${
+        idx === commandIndex
+          ? "bg-white/[0.1] text-[#edebe5]"
+          : "text-[#a3a199] hover:bg-white/[0.06] hover:text-[#edebe5]"
+      }`;
+
+      const label = document.createElement("span");
+      label.textContent = cmd.label;
+
+      const hint = document.createElement("span");
+      hint.className = "font-mono text-[10px] text-[#6e6c65]";
+      hint.textContent = cmd.hint;
+
+      row.append(label, hint);
+      row.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        void executeCommand(cmd);
+      });
+      commandMenu.appendChild(row);
+    });
+  }
+
+  commandMenu.classList.remove("hidden");
+}
+
+async function executeCommand(cmd: CommandItem): Promise<void> {
+  if (commandInput) {
+    commandInput.value = "";
+    commandInput.blur();
+  }
+  renderCommandMenu(false);
+  await cmd.run();
+}
+
+async function init(): Promise<void> {
+  const snapshot = await invoke<DashboardSnapshot>("get_dashboard_state");
+  youtubeEnabled = snapshot.youtubeEnabled;
+  receiveEnabled = snapshot.receiveEnabled;
+  receiveConnected = snapshot.receiveConnected;
+  autoCopyInbound = snapshot.autoCopyInbound;
+  clipboardShortcut = snapshot.clipboardShortcut || "ctrl+alt+b";
+  ntfyTopic = snapshot.ntfyTopic;
+  historyItems = snapshot.history;
+  applyTheme(snapshot.theme);
+  renderShortcuts();
+  renderHistory();
+
+  if (overviewTopicEl) overviewTopicEl.textContent = `ntfy.sh/${ntfyTopic}`;
+  if (actionsTopicUrlEl) {
+    actionsTopicUrlEl.textContent = `https://ntfy.sh/${ntfyTopic}`;
+  }
+
+  switchStage(snapshot.firstRun);
+
+  btnStepBack?.addEventListener("click", () => {
+    if (currentStep > 0) {
+      currentStep--;
+      renderOnboardingStep();
+    }
+  });
+
+  btnStepNext?.addEventListener("click", () => {
+    if (currentStep < TOTAL_STEPS - 1) {
+      currentStep++;
+      renderOnboardingStep();
+    } else {
+      void finishOnboarding();
+    }
+  });
+
+  btnSkipOnboarding?.addEventListener("click", () => void finishOnboarding());
+  btnOnboardingHide?.addEventListener(
+    "click",
+    () => void invoke("hide_dashboard"),
+  );
+  btnDemoFire?.addEventListener(
+    "click",
+    () => void fireTestHandoff(btnDemoFire, "Fire test handoff"),
+  );
+
+  document.querySelectorAll<HTMLElement>("[data-nav]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.nav as WorkspaceView | undefined;
+      if (target) setWorkspaceView(target);
+    });
+  });
+
+  btnSeeAll?.addEventListener("click", () => setWorkspaceView("activity"));
+  btnComposeSend?.addEventListener("click", () => void submitComposeInput());
+  btnSendClipboard?.addEventListener("click", () => void sendClipboardNow());
+  btnSendFile?.addEventListener("click", () => void pickAndSendFile());
+  composeInput?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      void submitComposeInput();
+    }
+  });
+  composeInput?.addEventListener("paste", (e) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (const item of items) {
+      if (item.type.startsWith("image/")) {
+        e.preventDefault();
+        void sendClipboardNow();
+        return;
+      }
+    }
+  });
+  btnActionsTest?.addEventListener(
+    "click",
+    () => void fireTestHandoff(btnActionsTest, "Send Test"),
+  );
+  btnCopyTopic?.addEventListener("click", () => void copyTopicUrl(btnCopyTopic));
+  btnToggleYoutube?.addEventListener("click", () => void toggleYoutubeSync());
+  btnToggleReceive?.addEventListener("click", async () => {
+    receiveEnabled = !receiveEnabled;
+    renderDaemonStatus();
+    await invoke("set_receive_enabled", { enabled: receiveEnabled });
+  });
+  btnToggleAutocopy?.addEventListener("click", async () => {
+    autoCopyInbound = !autoCopyInbound;
+    renderDaemonStatus();
+    await invoke("set_auto_copy_inbound", { enabled: autoCopyInbound });
+  });
+  btnReplayOnboarding?.addEventListener("click", async () => {
+    await invoke("reset_onboarding");
+    switchStage(true);
+  });
+
+  btnRailHide?.addEventListener("click", () => void invoke("hide_dashboard"));
+  btnWsHide?.addEventListener("click", () => void invoke("hide_dashboard"));
+  btnRailQuit?.addEventListener("click", () => void invoke("quit_daemon"));
+
+  commandInput?.addEventListener("focus", () => {
+    commandIndex = 0;
+    renderCommandMenu(true);
+  });
+  commandInput?.addEventListener("blur", () => {
+    window.setTimeout(() => renderCommandMenu(false), 120);
+  });
+  commandInput?.addEventListener("input", () => {
+    commandIndex = 0;
+    renderCommandMenu(true);
+  });
+  commandInput?.addEventListener("keydown", (e) => {
+    const items = getFilteredCommands();
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (items.length > 0) commandIndex = (commandIndex + 1) % items.length;
+      renderCommandMenu(true);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (items.length > 0) {
+        commandIndex = (commandIndex - 1 + items.length) % items.length;
+      }
+      renderCommandMenu(true);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const target = items[commandIndex];
+      if (target) void executeCommand(target);
+    } else if (e.key === "Escape") {
+      commandInput.value = "";
+      commandInput.blur();
+      renderCommandMenu(false);
+    }
+  });
+
+  window.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      if (!inOnboarding && commandInput) {
+        e.preventDefault();
+        commandInput.focus();
+      }
+    } else if (inOnboarding && e.key === "Enter") {
+      const activeEl = document.activeElement;
+      if (activeEl && activeEl.tagName === "BUTTON") return;
+      e.preventDefault();
+      if (currentStep < TOTAL_STEPS - 1) {
+        currentStep++;
+        renderOnboardingStep();
+      } else {
+        void finishOnboarding();
+      }
+    }
+  });
+
+  await listen(FOCUS_COMPOSE_EVENT, () => {
+    if (!inOnboarding) {
+      setWorkspaceView("overview");
+      window.setTimeout(() => composeInput?.focus(), 40);
+    }
+  });
+
+  const syncHistoryFromDaemon = async (): Promise<void> => {
+    try {
+      const latest = await invoke<DashboardSnapshot>("get_dashboard_state");
+      historyItems = latest.history;
+      receiveConnected = latest.receiveConnected;
+      renderDaemonStatus();
+      renderHistory();
+    } catch {
+      // Ignore transient IPC error while closing
+    }
+  };
+
+  await listen<boolean>(STATUS_EVENT, (event) => {
+    receiveConnected = Boolean(event.payload);
+    renderDaemonStatus();
+  });
+
+  await listen(REFRESH_EVENT, () => {
+    void syncHistoryFromDaemon();
+  });
+
+  window.addEventListener("focus", () => {
+    void syncHistoryFromDaemon();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      void syncHistoryFromDaemon();
+    }
+  });
+
+  await listen<HandoffEventPayload>(HANDOFF_EVENT, (event) => {
+    if (
+      !event.payload?.payload ||
+      event.payload.type === "daemon_status"
+    ) {
+      return;
+    }
+
+    if (inOnboarding && demoStatusPill && demoPayloadUrl) {
+      demoPayloadUrl.textContent =
+        event.payload.type === "youtube_handoff" ||
+        event.payload.type === "url_handoff"
+          ? formatShortUrl(event.payload.payload)
+          : event.payload.payload;
+      demoStatusPill.textContent = "Delivered · Check top edge";
+      demoStatusPill.style.color = resolveTheme(currentTheme).dot;
+      demoStatusPill.style.borderColor = `${resolveTheme(currentTheme).dot}55`;
+    }
+
+    historyItems.unshift({
+      kind: event.payload.type,
+      payload: event.payload.payload,
+      timestampMs: Date.now(),
+      direction: event.payload.tag?.startsWith("IN") ? "inbound" : "outbound",
+      actionUrl: event.payload.actionUrl,
+    });
+    historyItems = historyItems.slice(0, 16);
+    renderHistory();
+  });
+}
+
+void init();

@@ -1,0 +1,692 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>hoff</title>
+  </head>
+  <body class="font-sans text-[#edebe5] antialiased">
+    <div
+      id="app-shell"
+      class="w-screen h-screen rounded-[20px] bg-[#0a0a09]/[0.96] border border-[#edebe5]/10 shadow-[inset_0_1px_0_0_rgba(237,235,229,0.09)] flex flex-col overflow-hidden relative"
+    >
+      <!-- Dynamic Atmosphere Glow (Arc + Orbit) -->
+      <div
+        id="ambient-layer"
+        class="pointer-events-none absolute inset-0 transition-all duration-500 ease-[cubic-bezier(0.32,0.72,0,1)]"
+        aria-hidden="true"
+      ></div>
+
+      <!-- ======================== ONBOARDING STAGE ======================== -->
+      <div
+        id="onboarding-stage"
+        class="hidden relative z-10 flex-1 flex flex-col h-full"
+      >
+        <!-- Onboarding Top Bar -->
+        <header
+          data-tauri-drag-region
+          class="h-12 px-5 flex items-center justify-between shrink-0"
+        >
+          <div data-tauri-drag-region class="flex items-center gap-2">
+            <span
+              class="w-3 h-3 rounded-full border-[2px] border-[#edebe5]/85 inline-block"
+              aria-hidden="true"
+            ></span>
+            <span
+              data-tauri-drag-region
+              class="text-[13px] font-medium tracking-[-0.02em] text-[#edebe5]"
+            >
+              hoff
+            </span>
+          </div>
+
+          <!-- Step Dots -->
+          <div
+            id="step-dots"
+            class="flex items-center gap-1.5"
+            aria-label="Onboarding progress"
+          ></div>
+
+          <div class="flex items-center gap-2">
+            <button
+              id="btn-skip-onboarding"
+              type="button"
+              class="px-2.5 py-1 rounded-full text-[12px] text-[#858379] hover:text-[#edebe5] hover:bg-white/[0.05] transition-colors cursor-pointer"
+            >
+              Skip
+            </button>
+            <button
+              id="btn-onboarding-hide"
+              type="button"
+              title="Hide to system tray"
+              class="w-7 h-7 rounded-lg flex items-center justify-center text-[#6e6c65] hover:text-[#edebe5] hover:bg-white/[0.06] transition-colors cursor-pointer"
+            >
+              <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+                <path d="M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5" />
+              </svg>
+            </button>
+          </div>
+        </header>
+
+        <!-- Step Viewport -->
+        <div
+          id="onboarding-body"
+          class="flex-1 px-8 pb-7 flex flex-col justify-between"
+        >
+          <!-- Step 1: Arrival -->
+          <section data-step="0" class="hidden flex-1 flex flex-col items-center justify-center text-center max-w-[410px] mx-auto animate-step-in">
+            <div class="relative mb-6 flex items-center justify-center">
+              <div
+                id="hero-halo"
+                class="w-20 h-20 rounded-full blur-xl opacity-50 animate-ring-halo"
+              ></div>
+              <div
+                class="absolute w-14 h-14 rounded-2xl bg-[#141412] border border-[#edebe5]/15 shadow-[inset_0_1px_0_0_rgba(237,235,229,0.14),0_16px_40px_rgba(0,0,0,0.65)] flex items-center justify-center"
+              >
+                <span class="w-5 h-5 rounded-full border-[3px] border-[#edebe5]"></span>
+              </div>
+            </div>
+
+            <span class="font-mono text-[10.5px] uppercase tracking-[0.14em] text-[#858379] mb-2">
+              Desktop State Sync · v0.1
+            </span>
+            <h1 class="text-[28px] leading-[1.14] font-semibold tracking-[-0.03em] text-[#edebe5]">
+              Instant handoff, zero friction.
+            </h1>
+            <p class="mt-3 text-[13.5px] leading-[1.55] text-[#a3a199]">
+              Copy a link on your desktop and hoff quietly beams it across devices over ntfy.sh—with a whisper-light confirmation at the top of your screen.
+            </p>
+          </section>
+
+          <!-- Step 2: Atmosphere Picker (Arc / Orbit) -->
+          <section data-step="1" class="hidden flex-1 flex flex-col justify-center max-w-[460px] w-full mx-auto animate-step-in">
+            <div class="text-center mb-5">
+              <span class="font-mono text-[10.5px] uppercase tracking-[0.14em] text-[#858379]">
+                Personalize
+              </span>
+              <h2 class="mt-1 text-[23px] font-semibold tracking-[-0.025em] text-[#edebe5]">
+                Choose your atmosphere
+              </h2>
+              <p class="mt-1 text-[13px] text-[#a3a199]">
+                Tints your workspace glow and top-edge confirmation dot.
+              </p>
+            </div>
+
+            <div id="onboarding-themes" class="grid grid-cols-2 gap-2.5"></div>
+          </section>
+
+          <!-- Step 3: Interactive Live Handoff Demo -->
+          <section data-step="2" class="hidden flex-1 flex flex-col justify-center max-w-[470px] w-full mx-auto animate-step-in">
+            <div class="text-center mb-4">
+              <span class="font-mono text-[10.5px] uppercase tracking-[0.14em] text-[#858379]">
+                Try It Live
+              </span>
+              <h2 class="mt-1 text-[23px] font-semibold tracking-[-0.025em] text-[#edebe5]">
+                Watch the top edge of your screen
+              </h2>
+              <p class="mt-1 text-[13px] text-[#a3a199]">
+                Fire a real handoff or copy any YouTube link right now to see the pill slide down.
+              </p>
+            </div>
+
+            <!-- Ask-style Structured Preview Card -->
+            <div
+              class="rounded-2xl bg-[#121210] border border-[#2e2d29] shadow-[inset_0_1px_0_0_rgba(237,235,229,0.06),0_18px_40px_rgba(0,0,0,0.45)] p-4 space-y-3"
+            >
+              <div class="flex items-center justify-between text-[11.5px]">
+                <span class="text-[#a3a199] font-medium">Outbound Handoff</span>
+                <span
+                  id="demo-status-pill"
+                  class="font-mono text-[10.5px] px-2 py-0.5 rounded-full bg-white/[0.05] border border-white/[0.08] text-[#a3a199]"
+                >
+                  Ready to test
+                </span>
+              </div>
+
+              <div class="rounded-xl bg-[#0a0a09] border border-[#262521] px-3 py-2.5 font-mono text-[11px] space-y-1">
+                <div class="flex items-center justify-between text-[#858379]">
+                  <span>channel</span>
+                  <span class="text-[#d4d2cb]">ntfy.sh/hoff_dev_sandbox_99</span>
+                </div>
+                <div class="flex items-center justify-between text-[#858379]">
+                  <span>payload</span>
+                  <span id="demo-payload-url" class="text-[#edebe5] truncate max-w-[260px]">
+                    youtu.be/dQw4w9WgXcQ
+                  </span>
+                </div>
+              </div>
+
+              <div class="flex items-center justify-between pt-0.5">
+                <span class="text-[11.5px] text-[#6e6c65]">
+                  Stays visible 3s, never steals focus
+                </span>
+                <button
+                  id="btn-demo-fire"
+                  type="button"
+                  class="h-8 px-3.5 rounded-full bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.12] text-[12px] font-medium text-[#edebe5] transition-colors cursor-pointer"
+                >
+                  Fire test handoff
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <!-- Step 4: Quiet Residence -->
+          <section data-step="3" class="hidden flex-1 flex flex-col justify-center max-w-[460px] w-full mx-auto animate-step-in">
+            <div class="text-center mb-5">
+              <span class="font-mono text-[10.5px] uppercase tracking-[0.14em] text-[#858379]">
+                All Set
+              </span>
+              <h2 class="mt-1 text-[23px] font-semibold tracking-[-0.025em] text-[#edebe5]">
+                Quietly anchored in your tray
+              </h2>
+              <p class="mt-1 text-[13px] text-[#a3a199]">
+                Closing this window keeps hoff listening in the background.
+              </p>
+            </div>
+
+            <div class="space-y-2">
+              <div class="rounded-xl bg-[#121210] border border-[#262521] px-3.5 py-2.5 flex items-center justify-between">
+                <div>
+                  <div class="text-[13px] font-medium text-[#edebe5]">Instant Clipboard Handoff</div>
+                  <div class="text-[11.5px] text-[#858379]">Forward any copied text, link, file, or screenshot</div>
+                </div>
+                <span class="shortcut-badge font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/[0.08] text-[#d4d2cb]">Ctrl+Alt+B</span>
+              </div>
+
+              <div class="rounded-xl bg-[#121210] border border-[#262521] px-3.5 py-2.5 flex items-center justify-between">
+                <div>
+                  <div class="text-[13px] font-medium text-[#edebe5]">Quick Send Composer</div>
+                  <div class="text-[11.5px] text-[#858379]">Summon hoff anywhere to type, paste, or drop</div>
+                </div>
+                <span class="font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/[0.08] text-[#d4d2cb]">Ctrl+Alt+Space</span>
+              </div>
+
+              <div class="rounded-xl bg-[#121210] border border-[#262521] px-3.5 py-2.5 flex items-center justify-between">
+                <div>
+                  <div class="text-[13px] font-medium text-[#edebe5]">Auto YouTube Sync</div>
+                  <div class="text-[11.5px] text-[#858379]">Automatically beams copied YouTube links every 1s</div>
+                </div>
+                <span class="font-mono text-[10.5px] text-[#c3ceb2]">Always on</span>
+              </div>
+            </div>
+          </section>
+
+          <!-- Onboarding Footer Navigation -->
+          <div class="flex items-center justify-between pt-4">
+            <button
+              id="btn-step-back"
+              type="button"
+              class="invisible px-3.5 h-9 rounded-full text-[12.5px] text-[#a3a199] hover:text-[#edebe5] hover:bg-white/[0.05] transition-colors cursor-pointer"
+            >
+              Back
+            </button>
+
+            <button
+              id="btn-step-next"
+              type="button"
+              class="h-9 px-5 rounded-full bg-[#edebe5] hover:bg-[#ffffff] text-[#0a0a09] text-[13px] font-medium flex items-center gap-2 shadow-[0_6px_20px_rgba(0,0,0,0.45)] transition-all cursor-pointer"
+            >
+              <span id="step-next-label">Continue</span>
+              <span class="font-mono text-[11px] opacity-60">⏎</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ======================== WORKSPACE STAGE ======================== -->
+      <div
+        id="workspace-stage"
+        class="hidden relative z-10 flex-1 flex h-full overflow-hidden"
+      >
+        <!-- Left Space Rail (Orbit Style) -->
+        <aside
+          class="w-[188px] border-r border-[#edebe5]/[0.08] bg-black/25 flex flex-col justify-between p-3 shrink-0"
+        >
+          <div class="space-y-4">
+            <!-- Brand + Status -->
+            <div
+              data-tauri-drag-region
+              class="px-1.5 pt-0.5 flex items-center justify-between"
+            >
+              <div data-tauri-drag-region class="flex items-center gap-2">
+                <span
+                  class="w-3 h-3 rounded-full border-[2px] border-[#edebe5]/90 inline-block"
+                  aria-hidden="true"
+                ></span>
+                <span
+                  data-tauri-drag-region
+                  class="text-[13.5px] font-semibold tracking-[-0.02em] text-[#edebe5]"
+                >
+                  hoff
+                </span>
+              </div>
+              <span
+                id="rail-status-badge"
+                class="flex items-center gap-1.5 font-mono text-[10px] text-[#a3a199]"
+              >
+                <span
+                  id="rail-status-dot"
+                  class="w-1.5 h-1.5 rounded-full transition-colors"
+                ></span>
+                <span id="rail-status-text">Active</span>
+              </span>
+            </div>
+
+            <!-- Navigation -->
+            <nav class="space-y-0.5" aria-label="Workspace views">
+              <button
+                data-nav="overview"
+                type="button"
+                class="nav-item w-full h-8 px-2.5 rounded-lg flex items-center gap-2.5 text-[12.5px] font-medium transition-colors cursor-pointer"
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="2.2" y="2.2" width="4.8" height="4.8" rx="1.2" />
+                  <rect x="9" y="2.2" width="4.8" height="4.8" rx="1.2" />
+                  <rect x="2.2" y="9" width="4.8" height="4.8" rx="1.2" />
+                  <rect x="9" y="9" width="4.8" height="4.8" rx="1.2" />
+                </svg>
+                <span>Overview</span>
+              </button>
+
+              <button
+                data-nav="actions"
+                type="button"
+                class="nav-item w-full h-8 px-2.5 rounded-lg flex items-center gap-2.5 text-[12.5px] font-medium transition-colors cursor-pointer"
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M9.5 2L4 9h4l-1.5 5L12 7H8l1.5-5z" />
+                </svg>
+                <span>Actions</span>
+              </button>
+
+              <button
+                data-nav="activity"
+                type="button"
+                class="nav-item w-full h-8 px-2.5 rounded-lg flex items-center justify-between text-[12.5px] font-medium transition-colors cursor-pointer"
+              >
+                <span class="flex items-center gap-2.5">
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M2 8h2.5l2-4.5 3 9 2-4.5H14" />
+                  </svg>
+                  <span>Activity</span>
+                </span>
+                <span
+                  id="activity-count"
+                  class="font-mono text-[10px] text-[#6e6c65]"
+                >
+                  0
+                </span>
+              </button>
+            </nav>
+          </div>
+
+          <!-- Rail Footer: Space Swatches & Tray Controls -->
+          <div class="space-y-3 pt-3 border-t border-[#edebe5]/[0.07]">
+            <div class="px-1.5 space-y-1.5">
+              <div class="text-[10.5px] text-[#6e6c65] font-medium">
+                Atmosphere
+              </div>
+              <div id="rail-themes" class="flex items-center gap-2"></div>
+            </div>
+
+            <div class="flex items-center justify-between px-1.5 text-[11px]">
+              <button
+                id="btn-rail-hide"
+                type="button"
+                class="text-[#858379] hover:text-[#edebe5] transition-colors cursor-pointer"
+              >
+                Hide to tray
+              </button>
+              <button
+                id="btn-rail-quit"
+                type="button"
+                class="text-[#6e6c65] hover:text-[#e8a898] transition-colors cursor-pointer"
+              >
+                Quit
+              </button>
+            </div>
+          </div>
+        </aside>
+
+        <!-- Right Main Canvas -->
+        <div class="flex-1 flex flex-col min-w-0">
+          <!-- Command Bar Header (Orbit / Arc Style) -->
+          <header
+            data-tauri-drag-region
+            class="h-12 px-4 border-b border-[#edebe5]/[0.08] flex items-center gap-2.5 shrink-0"
+          >
+            <div class="relative flex-1">
+              <div
+                class="h-8 px-2.5 rounded-lg bg-white/[0.04] border border-[#edebe5]/[0.08] focus-within:border-[#edebe5]/25 focus-within:bg-white/[0.06] flex items-center gap-2 transition-colors"
+              >
+                <svg class="text-[#6e6c65] shrink-0" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+                  <circle cx="7" cy="7" r="4.5" />
+                  <path d="M10.5 10.5L14 14" />
+                </svg>
+                <input
+                  id="command-input"
+                  type="text"
+                  placeholder="Jump to action or run command..."
+                  autocomplete="off"
+                  spellcheck="false"
+                  class="w-full bg-transparent text-[12px] text-[#edebe5] placeholder-[#6e6c65] outline-none"
+                />
+                <kbd
+                  class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/[0.08] text-[#858379] shrink-0"
+                >
+                  Ctrl+K
+                </kbd>
+              </div>
+
+              <!-- Command Palette Dropdown -->
+              <div
+                id="command-menu"
+                class="hidden absolute left-0 right-0 top-9 z-30 rounded-xl bg-[#141412]/98 backdrop-blur-2xl border border-[#edebe5]/14 shadow-[0_24px_48px_rgba(0,0,0,0.75)] p-1.5 space-y-0.5"
+              ></div>
+            </div>
+
+            <button
+              id="btn-ws-hide"
+              type="button"
+              title="Hide to system tray"
+              class="w-7 h-7 rounded-lg flex items-center justify-center text-[#6e6c65] hover:text-[#edebe5] hover:bg-white/[0.06] transition-colors shrink-0 cursor-pointer"
+            >
+              <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+                <path d="M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5" />
+              </svg>
+            </button>
+          </header>
+
+          <!-- Canvas Views -->
+          <main class="flex-1 overflow-y-auto hoff-scroll p-4">
+            <!-- OVERVIEW VIEW -->
+            <section data-view="overview" class="space-y-3.5 animate-step-in">
+              <!-- Quick Send Composer (Ask / Raycast style) -->
+              <div
+                class="rounded-2xl bg-[#121210]/95 border border-[#2e2d29] shadow-[inset_0_1px_0_0_rgba(237,235,229,0.06)] p-3.5 space-y-2.5"
+              >
+                <div class="flex items-center justify-between">
+                  <span class="text-[12.5px] font-medium text-[#edebe5]">
+                    Quick Send
+                  </span>
+                  <span id="compose-feedback" class="font-mono text-[10.5px] text-[#858379]">
+                    Text, link, image, or drop any file
+                  </span>
+                </div>
+
+                <div class="flex items-center gap-2">
+                  <input
+                    id="compose-input"
+                    type="text"
+                    maxlength="8192"
+                    placeholder="Type text, paste URL, Ctrl+V image, or drop file..."
+                    autocomplete="off"
+                    class="flex-1 h-8 px-3 rounded-lg bg-[#0a0a09] border border-[#262521] focus:border-[#edebe5]/30 text-[12px] text-[#edebe5] placeholder-[#6e6c65] outline-none transition-colors"
+                  />
+                  <button
+                    id="btn-compose-send"
+                    type="button"
+                    class="shrink-0 h-8 px-3.5 rounded-lg bg-[#edebe5] hover:bg-white text-[#0a0a09] text-[12px] font-medium transition-colors cursor-pointer"
+                  >
+                    Send
+                  </button>
+                </div>
+
+                <div class="flex items-center justify-between pt-0.5 gap-2">
+                  <div class="flex items-center gap-1.5">
+                    <button
+                      id="btn-send-clipboard"
+                      type="button"
+                      class="h-7 px-2.5 rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.09] text-[11px] text-[#d4d2cb] flex items-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <span>Send Clipboard</span>
+                      <span class="shortcut-badge font-mono text-[9.5px] text-[#858379]">Ctrl+Alt+B</span>
+                    </button>
+                    <button
+                      id="btn-send-file"
+                      type="button"
+                      class="h-7 px-2.5 rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.09] text-[11px] text-[#d4d2cb] transition-colors cursor-pointer"
+                    >
+                      Send File
+                    </button>
+                  </div>
+                  <span id="overview-topic" class="font-mono text-[10.5px] text-[#6e6c65] truncate">
+                    ntfy.sh/hoff_dev_sandbox_99
+                  </span>
+                </div>
+              </div>
+
+              <!-- Quick Stats Strip -->
+              <div class="grid grid-cols-3 gap-2.5">
+                <div class="rounded-xl bg-[#121210]/80 border border-[#262521] p-3">
+                  <div class="text-[11px] text-[#858379]">Supports</div>
+                  <div class="mt-1 text-[12px] font-medium text-[#edebe5]">YT · Link · Text · Img · File</div>
+                </div>
+                <div class="rounded-xl bg-[#121210]/80 border border-[#262521] p-3">
+                  <div class="text-[11px] text-[#858379]">Global Hotkey</div>
+                  <div class="shortcut-badge mt-1 font-mono text-[12px] font-medium text-[#edebe5]">Ctrl+Alt+B</div>
+                </div>
+                <div class="rounded-xl bg-[#121210]/80 border border-[#262521] p-3">
+                  <div class="text-[11px] text-[#858379]">Sent Session</div>
+                  <div id="stat-count" class="mt-1 font-mono text-[12.5px] font-medium text-[#edebe5]">0</div>
+                </div>
+              </div>
+
+              <!-- Latest Handoffs -->
+              <div class="space-y-2">
+                <div class="flex items-center justify-between px-0.5">
+                  <span class="text-[12px] font-medium text-[#a3a199]">
+                    Recent handoffs
+                  </span>
+                  <button
+                    id="btn-see-all"
+                    type="button"
+                    class="text-[11.5px] text-[#6e6c65] hover:text-[#edebe5] transition-colors cursor-pointer"
+                  >
+                    View all
+                  </button>
+                </div>
+                <div
+                  id="overview-recent"
+                  class="rounded-xl bg-[#121210]/70 border border-[#262521] divide-y divide-[#262521] overflow-hidden"
+                ></div>
+              </div>
+            </section>
+
+            <!-- ACTIONS VIEW -->
+            <section data-view="actions" class="hidden space-y-2.5 animate-step-in">
+              <!-- YouTube Handoff Action Card -->
+              <div
+                class="rounded-2xl bg-[#121210]/90 border border-[#2e2d29] p-3.5 flex items-center justify-between gap-4"
+              >
+                <div class="min-w-0">
+                  <div class="flex items-center gap-2">
+                    <span class="text-[13px] font-medium text-[#edebe5]">
+                      YouTube Clipboard Handoff
+                    </span>
+                    <span
+                      id="action-yt-pill"
+                      class="font-mono text-[10px] px-1.5 py-0.5 rounded-full bg-white/[0.06] text-[#c3ceb2]"
+                    >
+                      Enabled
+                    </span>
+                  </div>
+                  <p class="mt-0.5 text-[11.5px] text-[#858379]">
+                    Matches watch, youtu.be, shorts, live, and YouTube Music links.
+                  </p>
+                </div>
+
+                <button
+                  id="btn-toggle-youtube"
+                  type="button"
+                  role="switch"
+                  aria-checked="true"
+                  class="shrink-0 w-10 h-5 rounded-full border border-white/15 relative transition-colors cursor-pointer"
+                >
+                  <span
+                    id="toggle-knob"
+                    class="block w-3.5 h-3.5 rounded-full bg-[#edebe5] transition-transform"
+                  ></span>
+                </button>
+              </div>
+
+              <!-- Relay Channel Action Card -->
+              <div
+                class="rounded-2xl bg-[#121210]/90 border border-[#2e2d29] p-3.5 space-y-2.5"
+              >
+                <div class="flex items-center justify-between">
+                  <div>
+                    <div class="text-[13px] font-medium text-[#edebe5]">
+                      Relay Endpoint
+                    </div>
+                    <div class="font-mono text-[11px] text-[#858379] mt-0.5" id="actions-topic-url">
+                      https://ntfy.sh/hoff_dev_sandbox_99
+                    </div>
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <button
+                      id="btn-copy-topic"
+                      type="button"
+                      class="h-7 px-3 rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.1] text-[11.5px] text-[#edebe5] transition-colors cursor-pointer"
+                    >
+                      Copy URL
+                    </button>
+                    <button
+                      id="btn-actions-test"
+                      type="button"
+                      class="h-7 px-3 rounded-full bg-[#edebe5] hover:bg-white text-[#0a0a09] text-[11.5px] font-medium transition-colors cursor-pointer"
+                    >
+                      Send Test
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Bi-Directional Mobile Sync Card -->
+              <div
+                class="rounded-2xl bg-[#121210]/90 border border-[#2e2d29] p-3.5 space-y-3"
+              >
+                <div class="flex items-center justify-between gap-4">
+                  <div class="min-w-0">
+                    <div class="text-[13px] font-medium text-[#edebe5]">
+                      Receive from Mobile
+                    </div>
+                    <div class="text-[11.5px] text-[#858379]">
+                      Show incoming handoffs from iOS &amp; Android on top pill.
+                    </div>
+                  </div>
+                  <button
+                    id="btn-toggle-receive"
+                    type="button"
+                    role="switch"
+                    aria-checked="true"
+                    class="shrink-0 w-10 h-5 rounded-full border border-white/15 relative transition-colors cursor-pointer"
+                  >
+                    <span
+                      id="receive-knob"
+                      class="block w-3.5 h-3.5 rounded-full bg-[#edebe5] transition-transform"
+                    ></span>
+                  </button>
+                </div>
+
+                <div class="h-px bg-[#262521]"></div>
+
+                <div class="flex items-center justify-between gap-4">
+                  <div class="min-w-0">
+                    <div class="text-[13px] font-medium text-[#edebe5]">
+                      Auto-copy incoming text &amp; links
+                    </div>
+                    <div class="text-[11.5px] text-[#858379]">
+                      Write mobile handoffs straight to Windows clipboard.
+                    </div>
+                  </div>
+                  <button
+                    id="btn-toggle-autocopy"
+                    type="button"
+                    role="switch"
+                    aria-checked="false"
+                    class="shrink-0 w-10 h-5 rounded-full border border-white/15 relative transition-colors cursor-pointer"
+                  >
+                    <span
+                      id="autocopy-knob"
+                      class="block w-3.5 h-3.5 rounded-full bg-[#edebe5] transition-transform"
+                    ></span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Global Hotkeys Card -->
+              <div
+                class="rounded-2xl bg-[#121210]/90 border border-[#262521] p-3.5 space-y-2.5"
+              >
+                <div class="flex items-center justify-between">
+                  <span class="text-[13px] font-medium text-[#edebe5]">
+                    Global Shortcuts
+                  </span>
+                  <span id="shortcut-feedback" class="font-mono text-[10px] text-[#6e6c65]">
+                    Meet-safe defaults
+                  </span>
+                </div>
+                <div class="flex items-center justify-between gap-2 text-[11.5px] text-[#858379]">
+                  <span>Forward clipboard</span>
+                  <div id="shortcut-presets" class="flex items-center gap-1.5"></div>
+                </div>
+                <div class="flex items-center justify-between text-[11.5px] text-[#858379]">
+                  <span>Summon Quick Send composer</span>
+                  <span class="font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/[0.08] text-[#d4d2cb]">Ctrl+Alt+Space</span>
+                </div>
+              </div>
+
+              <!-- Replay Onboarding Card -->
+              <div
+                class="rounded-2xl bg-[#121210]/90 border border-[#262521] p-3.5 flex items-center justify-between"
+              >
+                <div>
+                  <div class="text-[13px] font-medium text-[#edebe5]">
+                    Welcome Experience
+                  </div>
+                  <div class="text-[11.5px] text-[#858379] mt-0.5">
+                    Revisit the setup tour or re-test your top-edge pill.
+                  </div>
+                </div>
+                <button
+                  id="btn-replay-onboarding"
+                  type="button"
+                  class="h-7 px-3 rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.1] text-[11.5px] text-[#d4d2cb] transition-colors cursor-pointer"
+                >
+                  Replay tour
+                </button>
+              </div>
+
+              <!-- Upcoming Actions Teaser -->
+              <div
+                class="rounded-2xl border border-dashed border-[#2e2d29] px-3.5 py-2.5 flex items-center justify-between text-[11.5px] text-[#6e6c65]"
+              >
+                <span>Deep links, reading mode &amp; custom device targets</span>
+                <span class="font-mono text-[10px]">v0.2</span>
+              </div>
+            </section>
+
+            <!-- ACTIVITY VIEW -->
+            <section data-view="activity" class="hidden space-y-2.5 animate-step-in">
+              <div class="flex items-center justify-between px-0.5">
+                <span class="text-[12px] text-[#858379]">
+                  Click any entry to copy its URL
+                </span>
+                <span class="font-mono text-[10.5px] text-[#6e6c65]">
+                  Live stream
+                </span>
+              </div>
+              <div
+                id="activity-list"
+                class="rounded-2xl bg-[#121210]/80 border border-[#262521] divide-y divide-[#262521] overflow-hidden"
+              ></div>
+            </section>
+          </main>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/dashboard.ts"></script>
+  </body>
+</html>

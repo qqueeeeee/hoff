@@ -1,0 +1,80 @@
+{
+  "expo": {
+    "name": "hoff",
+    "slug": "hoff",
+    "version": "0.2.0",
+    "orientation": "portrait",
+    "scheme": "hoff",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#0a0a09",
+    "ios": {
+      "bundleIdentifier": "com.hoff.mobile",
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSPhotoLibraryUsageDescription": "Allow hoff to select screenshots and photos to hand off to your desktop.",
+        "NSAppTransportSecurity": {
+          "NSAllowsLocalNetworking": true
+        }
+      }
+    },
+    "android": {
+      "package": "com.hoff.mobile",
+      "adaptiveIcon": {
+        "backgroundColor": "#0a0a09",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO"
+      ]
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow hoff to pick images or screenshots to sync across your devices.",
+          "microphonePermission": false
+        }
+      ],
+      "expo-sharing",
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/android-icon-monochrome.png",
+          "color": "#0a0a09"
+        }
+      ],
+      "expo-background-task",
+      "./plugins/withHoffSyncService",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "buildArchs": ["arm64-v8a"],
+            "enableMinifyInReleaseBuilds": false,
+            "enableShrinkResourcesInReleaseBuilds": false,
+            "enablePngCrunchInReleaseBuilds": true,
+            "enableBundleCompression": false,
+            "gifEnabled": false,
+            "webpAnimated": false,
+            "usesCleartextTraffic": true
+          },
+          "ios": {
+            "useFrameworks": "static"
+          }
+        }
+      ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "d155cc28-4161-44aa-8d0a-d869f54d4dfb"
+      }
+    }
+  }
+}

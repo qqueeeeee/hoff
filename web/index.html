@@ -1,0 +1,522 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>hoff — Copy there. Continue here.</title>
+    <meta
+      name="description"
+      content="Instantaneous, cross-device state-sync daemon for Windows, iOS, and Android."
+    />
+  </head>
+  <body class="bg-[#0a0a09] text-[#edebe5] selection:bg-[#edebe5] selection:text-[#0a0a09]">
+    <!-- Atmospheric Sky + Film Grain -->
+    <div
+      id="sky-backdrop"
+      class="pointer-events-none fixed inset-0 z-0 transition-all duration-700 ease-[cubic-bezier(0.32,0.72,0,1)]"
+      aria-hidden="true"
+    ></div>
+    <div
+      class="pointer-events-none fixed inset-0 z-0 grain-overlay"
+      aria-hidden="true"
+    ></div>
+
+    <!-- Floating Navigation Bar -->
+    <header class="sticky top-0 z-40 px-4 sm:px-6 pt-4">
+      <nav
+        class="max-w-[1120px] mx-auto h-12 px-4 rounded-full bg-[#121210]/78 backdrop-blur-2xl border border-[#edebe5]/10 shadow-[0_14px_40px_rgba(0,0,0,0.5),inset_0_1px_0_0_rgba(237,235,229,0.09)] flex items-center justify-between gap-4"
+      >
+        <a href="#" class="flex items-center gap-2.5 shrink-0">
+          <span
+            class="w-3.5 h-3.5 rounded-full border-[2.4px] border-[#edebe5] inline-block"
+            aria-hidden="true"
+          ></span>
+          <span class="text-[14.5px] font-semibold tracking-[-0.025em] text-[#edebe5]">
+            hoff
+          </span>
+          <span class="font-mono text-[10px] text-[#6e6c65] hidden sm:inline">
+            v0.2
+          </span>
+        </a>
+
+        <div class="hidden md:flex items-center gap-6 text-[13px] text-[#a3a199]">
+          <a href="#stage" class="hover:text-[#edebe5] transition-colors">Live Demo</a>
+          <a href="#contrast" class="hover:text-[#edebe5] transition-colors">Design</a>
+          <a href="#protocol" class="hover:text-[#edebe5] transition-colors">Protocol</a>
+          <a href="#platforms" class="hover:text-[#edebe5] transition-colors">Platforms</a>
+        </div>
+
+        <div class="flex items-center gap-3">
+          <!-- Atmosphere Swatch Picker -->
+          <div
+            id="nav-themes"
+            class="flex items-center gap-1.5 px-2 py-1 rounded-full bg-black/35 border border-white/[0.07]"
+            aria-label="Atmosphere theme"
+          ></div>
+
+          <a
+            href="#platforms"
+            class="h-8 px-4 rounded-full bg-[#edebe5] hover:bg-white text-[#0a0a09] text-[12.5px] font-medium flex items-center gap-1.5 transition-colors shrink-0"
+          >
+            <span>Get hoff</span>
+          </a>
+        </div>
+      </nav>
+    </header>
+
+    <main class="relative z-10 max-w-[1120px] mx-auto px-5 sm:px-8">
+      <!-- ======================== HERO ======================== -->
+      <section class="pt-16 sm:pt-24 pb-12 text-center">
+        <div
+          class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/[0.04] border border-[#edebe5]/10 mb-6"
+        >
+          <span
+            id="hero-dot"
+            class="w-1.5 h-1.5 rounded-full transition-colors duration-500"
+          ></span>
+          <span class="font-mono text-[10.5px] uppercase tracking-[0.14em] text-[#a3a199]">
+            Windows · iOS · Android · v0.2
+          </span>
+        </div>
+
+        <h1
+          class="text-[clamp(2.6rem,6.4vw,4.9rem)] leading-[1.03] font-semibold tracking-[-0.04em] text-[#edebe5] max-w-[820px] mx-auto"
+        >
+          Copy there.<br />Continue here.
+        </h1>
+
+        <p
+          class="mt-6 text-[16px] sm:text-[18px] leading-[1.6] text-[#a3a199] max-w-[580px] mx-auto font-normal"
+        >
+          hoff is an instantaneous, whisper-quiet state-sync daemon. Copy a
+          YouTube link, URL, note, or screenshot on desktop—and pick it right up
+          on your phone.
+        </p>
+
+        <div class="mt-8 flex flex-wrap items-center justify-center gap-3">
+          <a
+            href="#stage"
+            class="h-11 px-6 rounded-full bg-[#edebe5] hover:bg-white text-[#0a0a09] text-[14px] font-medium inline-flex items-center gap-2 shadow-[0_16px_40px_rgba(0,0,0,0.55)] transition-all"
+          >
+            <span>Try the live handoff</span>
+            <span class="font-mono text-[12px] opacity-65">↓</span>
+          </a>
+          <a
+            href="#platforms"
+            class="h-11 px-6 rounded-full bg-white/[0.04] hover:bg-white/[0.08] border border-[#edebe5]/12 text-[14px] font-medium text-[#edebe5] inline-flex items-center gap-2 transition-colors"
+          >
+            <span>Windows + Expo Mobile</span>
+          </a>
+        </div>
+      </section>
+
+      <!-- ======================== INTERACTIVE DUAL-DEVICE STAGE ======================== -->
+      <section id="stage" class="pt-4 pb-24" data-reveal>
+        <div
+          class="rounded-[26px] bg-[#10100e]/90 border border-[#2e2d29] shadow-[0_32px_90px_rgba(0,0,0,0.72),inset_0_1px_0_0_rgba(237,235,229,0.08)] p-4 sm:p-6 space-y-5"
+        >
+          <!-- Interactive Trigger Bar -->
+          <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center gap-2" id="preset-buttons">
+              <button
+                type="button"
+                data-preset="youtube"
+                class="preset-btn h-8 px-3.5 rounded-full text-[12px] font-medium border transition-colors cursor-pointer"
+              >
+                YouTube Video
+              </button>
+              <button
+                type="button"
+                data-preset="link"
+                class="preset-btn h-8 px-3.5 rounded-full text-[12px] font-medium border transition-colors cursor-pointer"
+              >
+                Article URL
+              </button>
+              <button
+                type="button"
+                data-preset="text"
+                class="preset-btn h-8 px-3.5 rounded-full text-[12px] font-medium border transition-colors cursor-pointer"
+              >
+                Text Snippet
+              </button>
+              <button
+                type="button"
+                data-preset="image"
+                class="preset-btn h-8 px-3.5 rounded-full text-[12px] font-medium border transition-colors cursor-pointer"
+              >
+                Screenshot PNG
+              </button>
+            </div>
+
+            <form id="demo-form" class="flex items-center gap-2 w-full lg:w-[360px]">
+              <input
+                id="demo-input"
+                type="text"
+                maxlength="512"
+                placeholder="Or type any link / text..."
+                class="flex-1 h-8 px-3 rounded-full bg-[#0a0a09] border border-[#2e2d29] focus:border-[#edebe5]/35 text-[12px] text-[#edebe5] placeholder-[#6e6c65] outline-none"
+              />
+              <button
+                type="submit"
+                class="h-8 px-4 rounded-full bg-[#edebe5] hover:bg-white text-[#0a0a09] text-[12px] font-medium shrink-0 cursor-pointer transition-colors"
+              >
+                Send ⏎
+              </button>
+            </form>
+          </div>
+
+          <!-- Dual Device Canvas -->
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+            <!-- Desktop Mockup (7 cols) -->
+            <div
+              class="lg:col-span-7 rounded-2xl bg-[#0a0a09] border border-[#262521] overflow-hidden relative min-h-[340px] flex flex-col justify-between"
+            >
+              <!-- Simulated Desktop Top Edge + Real Floating Glass Pill -->
+              <div class="relative h-14 w-full flex justify-center overflow-hidden">
+                <div
+                  id="sim-desktop-pill"
+                  class="pt-2.5 transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] -translate-y-full"
+                >
+                  <div
+                    class="max-w-[340px] h-9 px-3.5 rounded-full bg-[#0a0a09]/88 backdrop-blur-2xl border border-[#edebe5]/14 shadow-[0_12px_32px_-6px_rgba(0,0,0,0.85),inset_0_1px_0_0_rgba(237,235,229,0.14)] flex items-center gap-2.5"
+                  >
+                    <span
+                      id="sim-desktop-dot"
+                      class="w-1.5 h-1.5 rounded-full shrink-0"
+                    ></span>
+                    <span
+                      id="sim-desktop-tag"
+                      class="font-mono text-[10px] tracking-[0.1em] text-[#a3a199] uppercase shrink-0"
+                    >
+                      [ YOUTUBE ]
+                    </span>
+                    <span class="h-3 w-px bg-[#edebe5]/12 shrink-0"></span>
+                    <span
+                      id="sim-desktop-text"
+                      class="font-mono text-[11px] text-[#edebe5] truncate"
+                    >
+                      youtu.be/dQw4w9WgXcQ
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Simulated Desktop Workspace Content -->
+              <div class="px-6 pb-6 space-y-4">
+                <div class="flex items-center justify-between">
+                  <div class="flex items-center gap-2">
+                    <span class="w-2.5 h-2.5 rounded-full bg-white/15"></span>
+                    <span class="w-2.5 h-2.5 rounded-full bg-white/10"></span>
+                    <span class="w-2.5 h-2.5 rounded-full bg-white/10"></span>
+                  </div>
+                  <span class="font-mono text-[10.5px] text-[#6e6c65]">
+                    Desktop Daemon · Top-Center Overlay (400×60)
+                  </span>
+                </div>
+
+                <div
+                  class="rounded-xl bg-[#121210] border border-[#262521] p-4 space-y-2.5"
+                >
+                  <div class="flex items-center justify-between">
+                    <span class="text-[12px] font-medium text-[#d4d2cb]">
+                      Clipboard Triggered
+                    </span>
+                    <span class="font-mono text-[10px] px-2 py-0.5 rounded bg-white/[0.05] text-[#a3a199]">
+                      Ctrl+Shift+H
+                    </span>
+                  </div>
+                  <div
+                    id="sim-wire-code"
+                    class="font-mono text-[11px] text-[#a3a199] bg-[#0a0a09] border border-[#262521] rounded-lg px-3 py-2.5 overflow-x-auto whitespace-nowrap"
+                  >
+                    POST ntfy.sh/hoff_dev_sandbox_99 → {"type":"youtube_handoff","payload":"https://youtu.be/dQw4w9WgXcQ"}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Mobile Mockup (5 cols) -->
+            <div
+              class="lg:col-span-5 rounded-2xl bg-[#0a0a09] border border-[#262521] p-4 flex items-center justify-center relative overflow-hidden"
+            >
+              <div
+                id="sim-phone-glow"
+                class="pointer-events-none absolute inset-0 opacity-65 transition-all duration-500"
+              ></div>
+
+              <!-- Phone Bezel -->
+              <div
+                class="relative w-full max-w-[280px] h-[310px] rounded-[28px] bg-[#0d0d0c] border border-[#edebe5]/14 shadow-[0_24px_60px_rgba(0,0,0,0.8),inset_0_1px_0_0_rgba(237,235,229,0.12)] p-3.5 flex flex-col justify-between overflow-hidden"
+              >
+                <!-- Dynamic Island / Phone Pill -->
+                <div class="space-y-2.5">
+                  <div class="flex items-center justify-between px-1">
+                    <span class="text-[12px] font-semibold tracking-tight text-[#edebe5]">
+                      hoff
+                    </span>
+                    <span
+                      id="sim-phone-status"
+                      class="font-mono text-[9.5px] px-2 py-0.5 rounded-full bg-white/[0.06] text-[#a3a199]"
+                    >
+                      Synced
+                    </span>
+                  </div>
+
+                  <!-- Live Mobile Feed Card -->
+                  <div
+                    id="sim-phone-card"
+                    class="rounded-2xl bg-[#141412] border border-[#2e2d29] p-3 space-y-2 transition-all duration-300"
+                  >
+                    <div class="flex items-center justify-between">
+                      <span
+                        id="sim-phone-badge"
+                        class="font-mono text-[9.5px] px-2 py-0.5 rounded-full bg-white/[0.06] text-[#d4d2cb]"
+                      >
+                        YOUTUBE
+                      </span>
+                      <span class="font-mono text-[10px] text-[#6e6c65]">now</span>
+                    </div>
+
+                    <div
+                      id="sim-phone-image"
+                      class="hidden h-20 rounded-lg bg-gradient-to-br from-[#2b2a27] to-[#141412] border border-white/10 items-center justify-center font-mono text-[10px] text-[#a3a199]"
+                    >
+                      hoff_screenshot_1920x1080.png
+                    </div>
+
+                    <div
+                      id="sim-phone-body"
+                      class="text-[12.5px] leading-snug text-[#edebe5] break-all line-clamp-2"
+                    >
+                      youtu.be/dQw4w9WgXcQ
+                    </div>
+
+                    <div
+                      id="sim-phone-cta"
+                      class="text-[11px] text-[#858379]"
+                    >
+                      Tap to open in YouTube ↗
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Phone Bottom Dock -->
+                <div
+                  class="rounded-2xl bg-black/55 border border-white/10 p-2 flex items-center justify-between gap-2"
+                >
+                  <span class="text-[11px] text-[#6e6c65] pl-1.5">
+                    Paste &amp; Send
+                  </span>
+                  <span class="px-2.5 py-1 rounded-full bg-[#edebe5] text-[#0a0a09] text-[10.5px] font-semibold">
+                    iOS · Android
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ======================== ASK-STYLE CONTRAST CARDS ======================== -->
+      <section id="contrast" class="py-16 sm:py-20 space-y-10">
+        <div class="max-w-[580px] space-y-3" data-reveal>
+          <span class="font-mono text-[10.5px] uppercase tracking-[0.14em] text-[#858379]">
+            Design Engineering
+          </span>
+          <h2 class="text-[30px] sm:text-[38px] leading-[1.12] font-semibold tracking-[-0.03em] text-[#edebe5]">
+            Built to disappear until the exact second you need it.
+          </h2>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <article class="spotlight-card rounded-2xl p-5 space-y-4" data-reveal>
+            <div class="font-mono text-[11px] text-[#6e6c65]">
+              Other sync apps: <span class="text-[#e8a898]">steal focus</span>
+            </div>
+            <div class="h-px bg-[#262521]"></div>
+            <div class="space-y-1.5">
+              <h3 class="text-[16px] font-semibold tracking-[-0.02em] text-[#edebe5]">
+                Click-through overlay
+              </h3>
+              <p class="text-[13.5px] leading-[1.6] text-[#a3a199]">
+                Runs with <span class="font-mono text-[12px] text-[#d4d2cb]">WS_EX_TOOLWINDOW</span> and
+                cursor pass-through. Never enters Alt+Tab, never tiles in
+                tiling WMs, and glides away after 3 seconds.
+              </p>
+            </div>
+          </article>
+
+          <article class="spotlight-card rounded-2xl p-5 space-y-4" data-reveal>
+            <div class="font-mono text-[11px] text-[#6e6c65]">
+              Other sync apps: <span class="text-[#e8a898]">account walls</span>
+            </div>
+            <div class="h-px bg-[#262521]"></div>
+            <div class="space-y-1.5">
+              <h3 class="text-[16px] font-semibold tracking-[-0.02em] text-[#edebe5]">
+                Zero-config relay
+              </h3>
+              <p class="text-[13.5px] leading-[1.6] text-[#a3a199]">
+                No login screens or database lock-in. Streams clean JSON
+                handoffs and PNG screenshots straight through
+                <span class="font-mono text-[12px] text-[#d4d2cb]">ntfy.sh</span>.
+              </p>
+            </div>
+          </article>
+
+          <article class="spotlight-card rounded-2xl p-5 space-y-4" data-reveal>
+            <div class="font-mono text-[11px] text-[#6e6c65]">
+              Other sync apps: <span class="text-[#e8a898]">buried menus</span>
+            </div>
+            <div class="h-px bg-[#262521]"></div>
+            <div class="space-y-1.5">
+              <h3 class="text-[16px] font-semibold tracking-[-0.02em] text-[#edebe5]">
+                One chord from anywhere
+              </h3>
+              <p class="text-[13.5px] leading-[1.6] text-[#a3a199]">
+                Hit <span class="font-mono text-[12px] text-[#d4d2cb]">Ctrl+Shift+H</span> to beam
+                any link, text, or screenshot already in your clipboard, or
+                <span class="font-mono text-[12px] text-[#d4d2cb]">Ctrl+Shift+Space</span> to compose.
+              </p>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- ======================== PROTOCOL & PAYLOADS ======================== -->
+      <section id="protocol" class="py-16 sm:py-20 space-y-8">
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+          <div class="lg:col-span-5 space-y-4" data-reveal>
+            <span class="font-mono text-[10.5px] uppercase tracking-[0.14em] text-[#858379]">
+              Open Wire Format
+            </span>
+            <h2 class="text-[30px] leading-[1.14] font-semibold tracking-[-0.03em] text-[#edebe5]">
+              Four payloads.<br />Every surface.
+            </h2>
+            <p class="text-[14px] leading-[1.6] text-[#a3a199]">
+              Whether triggered automatically when copying a YouTube URL or
+              manually via hotkey, every device speaks the same compact JSON
+              contract.
+            </p>
+          </div>
+
+          <div class="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-3" data-reveal>
+            <div class="spotlight-card rounded-2xl p-4 space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="font-mono text-[11px] text-[#c3ceb2]">youtube_handoff</span>
+                <span class="font-mono text-[10px] text-[#6e6c65]">AUTO 1s</span>
+              </div>
+              <p class="text-[12.5px] text-[#a3a199]">
+                Detects watch, shorts, live, youtu.be, and YouTube Music URLs
+                with zero startup noise.
+              </p>
+            </div>
+
+            <div class="spotlight-card rounded-2xl p-4 space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="font-mono text-[11px] text-[#a8b4f5]">url_handoff</span>
+                <span class="font-mono text-[10px] text-[#6e6c65]">X-CLICK</span>
+              </div>
+              <p class="text-[12.5px] text-[#a3a199]">
+                Forwards any HTTP/HTTPS link with one-tap deep opening on iOS
+                and Android.
+              </p>
+            </div>
+
+            <div class="spotlight-card rounded-2xl p-4 space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="font-mono text-[11px] text-[#e2c98f]">text_handoff</span>
+                <span class="font-mono text-[10px] text-[#6e6c65]">INSTANT</span>
+              </div>
+              <p class="text-[12.5px] text-[#a3a199]">
+                Beams codes, addresses, and notes directly from desktop Quick
+                Send or mobile Paste &amp; Send.
+              </p>
+            </div>
+
+            <div class="spotlight-card rounded-2xl p-4 space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="font-mono text-[11px] text-[#edebe5]">image_handoff</span>
+                <span class="font-mono text-[10px] text-[#6e6c65]">PNG PUT</span>
+              </div>
+              <p class="text-[12.5px] text-[#a3a199]">
+                Encodes raw OS clipboard bitmaps to PNG in Rust and previews
+                them inline on mobile.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ======================== PLATFORMS ======================== -->
+      <section id="platforms" class="py-16 sm:py-24 space-y-8">
+        <div class="text-center max-w-[560px] mx-auto space-y-2" data-reveal>
+          <span class="font-mono text-[10.5px] uppercase tracking-[0.14em] text-[#858379]">
+            Cross-Platform Suite
+          </span>
+          <h2 class="text-[32px] font-semibold tracking-[-0.03em] text-[#edebe5]">
+            Built native in Rust &amp; React Native
+          </h2>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4" data-reveal>
+          <div class="spotlight-card rounded-2xl p-6 flex flex-col justify-between gap-6">
+            <div class="space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="text-[17px] font-semibold text-[#edebe5]">
+                  hoff Desktop
+                </span>
+                <span class="font-mono text-[10.5px] px-2.5 py-0.5 rounded-full bg-white/[0.06] text-[#a3a199]">
+                  Tauri v2 · Rust
+                </span>
+              </div>
+              <p class="text-[13.5px] leading-relaxed text-[#a3a199]">
+                Lives in your system tray with a frameless top-center glass
+                pill, 4-step interactive onboarding, Ctrl+K Command Bar, and
+                global hotkeys.
+              </p>
+            </div>
+            <div class="font-mono text-[11.5px] text-[#d4d2cb] bg-[#0a0a09] border border-[#262521] rounded-xl px-3.5 py-2.5">
+              src-tauri/target/release/hoff.exe
+            </div>
+          </div>
+
+          <div class="spotlight-card rounded-2xl p-6 flex flex-col justify-between gap-6">
+            <div class="space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="text-[17px] font-semibold text-[#edebe5]">
+                  hoff Mobile
+                </span>
+                <span class="font-mono text-[10.5px] px-2.5 py-0.5 rounded-full bg-white/[0.06] text-[#a3a199]">
+                  Expo · iOS &amp; Android
+                </span>
+              </div>
+              <p class="text-[13.5px] leading-relaxed text-[#a3a199]">
+                Frosted dark glass UI with live stream sync, inline screenshot
+                lightbox, Paste &amp; Send dock, photo picker, and EAS Build
+                profiles ready for App Store &amp; Play Store.
+              </p>
+            </div>
+            <div class="font-mono text-[11.5px] text-[#d4d2cb] bg-[#0a0a09] border border-[#262521] rounded-xl px-3.5 py-2.5">
+              cd mobile &amp;&amp; npx expo start
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Editorial Footer -->
+    <footer class="relative z-10 border-t border-[#262521] py-8 px-6">
+      <div class="max-w-[1120px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-[12.5px] text-[#6e6c65]">
+        <div class="flex items-center gap-2">
+          <span class="w-2.5 h-2.5 rounded-full border-[1.8px] border-[#858379]"></span>
+          <span>hoff — Instantaneous cross-device state sync</span>
+        </div>
+        <div class="font-mono text-[11px] text-[#6e6c65]">
+          Rust · Tauri v2 · Expo · ntfy.sh
+        </div>
+      </div>
+    </footer>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
