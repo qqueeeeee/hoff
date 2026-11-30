@@ -59,7 +59,8 @@ export function DynamicPillToast({
       style={[
         styles.wrapper,
         {
-          top: Math.max(insets.top, 12) + 4,
+          // Below the header row and status line, so it never covers the wordmark.
+          top: Math.max(insets.top, 12) + 78,
           opacity,
           transform: [{ translateY }],
         },

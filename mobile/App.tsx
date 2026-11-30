@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AppState,
   FlatList,
@@ -8,10 +8,12 @@ import {
   Platform,
   Pressable,
   RefreshControl,
+  type StyleProp,
   StyleSheet,
   Text,
   TextInput,
   View,
+  type ViewStyle,
 } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -39,6 +41,7 @@ import {
 } from "./src/notifications";
 import {
   type NativeSyncStatus,
+  checkLink,
   getNativeSyncStatus,
   getPairingState,
   isRelaySupported,
@@ -64,7 +67,6 @@ import {
 import {
   ATMOSPHERES,
   PALETTE,
-  THEME_ORDER,
   type ThemeId,
   resolveAtmosphere,
 } from "./src/theme";
@@ -276,6 +278,10 @@ function HoffMobileScreen() {
     let timer: ReturnType<typeof setInterval> | null = setInterval(() => {
       void syncFeed(false);
     }, 2600);
+    // Link status (listener up, PC last heard from) is a local file read; keep the header fresh.
+    const statusTimer = setInterval(() => {
+      if (AppState.currentState === "active") void refreshSyncStatus();
+    }, 5000);
 
     const sub = AppState.addEventListener("change", (next) => {
       notifyNativeAppForeground(next === "active");
@@ -294,9 +300,23 @@ function HoffMobileScreen() {
     return () => {
       if (statusTimeout) clearTimeout(statusTimeout);
       if (timer) clearInterval(timer);
+      clearInterval(statusTimer);
       sub.remove();
     };
   }, [ready, showOnboarding, syncFeed, pairedDeviceName, refreshSyncStatus]);
+
+  /** One line in the header: paired? listener up? has the PC answered on this pairing? */
+  const link = useMemo(() => {
+    if (!pairedDeviceName) return { color: PALETTE.inkMuted, label: "Not paired · tap to scan your PC's code" };
+    if (Platform.OS !== "android" || !syncStatus) return { color: PALETTE.inkMuted, label: pairedDeviceName };
+    const pc = syncStatus.linkedName || pairedDeviceName;
+    if (!syncStatus.serviceRunning) return { color: "#e8a898", label: `${pc} · listener stopped` };
+    if (!syncStatus.sseConnected) return { color: "#e2c98f", label: `${pc} · connecting…` };
+    const seenMs = syncStatus.linkSeenMs ?? 0;
+    if (!seenMs) return { color: "#e2c98f", label: `${pc} · waiting for PC to answer` };
+    const seen = formatRelativeTime(Math.floor(seenMs / 1000));
+    return { color: theme.dot, label: `Linked · ${pc} · seen ${seen === "now" ? "just now" : `${seen} ago`}` };
+  }, [pairedDeviceName, syncStatus, theme.dot]);
 
   const handleSelectTheme = async (id: ThemeId) => {
     setThemeId(id);
@@ -550,77 +570,37 @@ function HoffMobileScreen() {
             pointerEvents="none"
           />
 
-          {/* Top App Header */}
+          {/* Header: wordmark, then one status line that says whether the PC is really linked. */}
           <View style={[styles.topHeader, { paddingTop: insets.top + 10 }]}>
             <View style={styles.brandGroup}>
               <View style={styles.brandRing} />
               <Text style={styles.brandTitle}>hoff</Text>
-              <View style={styles.livePill}>
-                <View
-                  style={[styles.liveDot, { backgroundColor: theme.dot }]}
-                />
-                <Text style={styles.liveLabel}>
-                  {Platform.OS === "android"
-                    ? syncStatus?.sseConnected
-                      ? "LIVE"
-                      : syncStatus?.serviceRunning
-                        ? "SYNCING"
-                        : "IDLE"
-                    : "SYNC"}
-                </Text>
-              </View>
             </View>
-
-            <View style={styles.headerActions}>
-              <View style={styles.swatchRow}>
-                {THEME_ORDER.map((id) => (
-                  <Pressable
-                    key={id}
-                    onPress={() => void handleSelectTheme(id)}
-                    style={[
-                      styles.miniSwatchWrap,
-                      id === themeId && styles.miniSwatchActive,
-                    ]}
-                  >
-                    <LinearGradient
-                      colors={ATMOSPHERES[id].gradient}
-                      style={styles.miniSwatch}
-                    />
-                  </Pressable>
-                ))}
-              </View>
-
-              <Pressable
-                onPress={() => setShowOnboarding(true)}
-                style={styles.tourBtn}
-              >
-                <Text style={styles.tourBtnText}>Setup</Text>
-              </Pressable>
-            </View>
-          </View>
-
-          <View style={styles.topicStrip}>
-            <Text style={styles.topicStripText}>
-              {pairedDeviceName ? `🔒 ${pairedDeviceName}` : "Not paired"}
-            </Text>
-            <Pressable
-              onPress={() => {
-                const sample: MobileHandoffItem = items[0] ?? {
-                  id: "preview",
-                  kind: "youtube_handoff",
-                  payload: "https://youtu.be/dQw4w9WgXcQ",
-                  timestampSec: Math.floor(Date.now() / 1000),
-                };
-                showBigNotification(sample);
-                void presentHandoffNotification(sample);
-              }}
-              hitSlop={8}
-            >
-              <Text style={styles.topicStripCount}>
-                {items.length} {items.length === 1 ? "handoff" : "handoffs"} · Test Alert
-              </Text>
+            <Pressable onPress={() => setShowOnboarding(true)} style={styles.tourBtn} hitSlop={8}>
+              <Text style={styles.tourBtnText}>Setup</Text>
             </Pressable>
           </View>
+          <Pressable
+            onPress={() => {
+              if (!pairedDeviceName) {
+                setShowOnboarding(true);
+                return;
+              }
+              void checkLink()
+                .then(() => showPill("LINK", "Checking the link to your PC…"))
+                .catch((e: unknown) =>
+                  showPill("ERROR", e instanceof Error ? e.message : "Could not reach the relay"),
+                );
+              setTimeout(() => void refreshSyncStatus(), 2500);
+            }}
+            style={styles.statusLine}
+            hitSlop={6}
+          >
+            <View style={[styles.statusDot, { backgroundColor: link.color }]} />
+            <Text style={styles.statusText} numberOfLines={1}>
+              {link.label}
+            </Text>
+          </Pressable>
 
           {!pairedDeviceName && (
             <Pressable
@@ -704,9 +684,7 @@ function HoffMobileScreen() {
                 <View style={styles.itemMeta}>
                   <View style={styles.badge}>
                     <Text style={styles.badgeText}>
-                      {item.fromSelf
-                        ? `SENT · ${KIND_LABEL[item.kind]}`
-                        : KIND_LABEL[item.kind]}
+                      {`${item.fromSelf ? "↑" : "↓"} ${KIND_LABEL[item.kind]}`}
                     </Text>
                   </View>
                   <Text style={styles.itemTime}>
@@ -732,27 +710,20 @@ function HoffMobileScreen() {
                   </Text>
                 )}
 
-                <Text style={styles.itemHint}>
-                  {item.kind === "youtube_handoff"
-                    ? "Tap to open in YouTube ↗"
-                    : item.kind === "url_handoff"
-                      ? "Tap to open link ↗"
-                      : item.kind === "image_handoff"
-                        ? "Tap to inspect image"
-                        : item.kind === "file_handoff"
-                          ? "Tap to download & save file ↓"
-                          : "Tap to copy text"}
-                </Text>
+                {!item.fromSelf && (item.kind === "file_handoff" || item.kind === "image_handoff") && (
+                  <Text style={styles.itemHint}>
+                    {item.kind === "image_handoff" ? "Tap to view" : "Tap to save to Downloads"}
+                  </Text>
+                )}
               </Pressable>
             )}
           />
 
           {/* Floating Glass Composer Dock */}
-          <BlurView
-            intensity={45}
-            tint="dark"
+          <ComposerDock
             style={[
               styles.composerDock,
+              Platform.OS === "android" && styles.composerDockSolid,
               { paddingBottom: Math.max(insets.bottom, 12) + 6 },
             ]}
           >
@@ -785,7 +756,7 @@ function HoffMobileScreen() {
                 onPress={() => void handlePasteAndSend()}
                 style={styles.quickPill}
               >
-                <Text style={styles.quickPillText}>Paste &amp; Send</Text>
+                <Text style={styles.quickPillText}>Paste</Text>
               </Pressable>
               <Pressable
                 disabled={sending}
@@ -799,10 +770,10 @@ function HoffMobileScreen() {
                 onPress={() => void handlePickFile()}
                 style={styles.quickPill}
               >
-                <Text style={styles.quickPillText}>Send File</Text>
+                <Text style={styles.quickPillText}>File</Text>
               </Pressable>
             </View>
-          </BlurView>
+          </ComposerDock>
         </KeyboardAvoidingView>
       )}
 
@@ -812,6 +783,16 @@ function HoffMobileScreen() {
         onClose={() => setLightboxItem(null)}
       />
     </View>
+  );
+}
+
+/** Glass on iOS; a solid dock on Android, where expo-blur renders see-through without blurring. */
+function ComposerDock({ style, children }: { style: StyleProp<ViewStyle>; children: React.ReactNode }) {
+  if (Platform.OS === "android") return <View style={style}>{children}</View>;
+  return (
+    <BlurView intensity={45} tint="dark" style={style}>
+      {children}
+    </BlurView>
   );
 }
 
@@ -888,50 +869,11 @@ const styles = StyleSheet.create({
     letterSpacing: -0.5,
     color: PALETTE.ink,
   },
-  livePill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 999,
-    backgroundColor: "rgba(237, 235, 229, 0.06)",
-    borderWidth: 1,
-    borderColor: "rgba(237, 235, 229, 0.08)",
-  },
-  liveDot: {
-    width: 5,
-    height: 5,
-    borderRadius: 999,
-  },
   liveLabel: {
     fontFamily: Platform.select({ ios: "Menlo", android: "monospace" }),
     fontSize: 9.5,
     letterSpacing: 0.9,
     color: PALETTE.inkSecondary,
-  },
-  headerActions: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-  },
-  swatchRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-  },
-  miniSwatchWrap: {
-    padding: 2,
-    borderRadius: 999,
-  },
-  miniSwatchActive: {
-    borderWidth: 1.5,
-    borderColor: PALETTE.ink,
-  },
-  miniSwatch: {
-    width: 13,
-    height: 13,
-    borderRadius: 999,
   },
   tourBtn: {
     paddingHorizontal: 10,
@@ -945,12 +887,26 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
     color: PALETTE.inkSecondary,
   },
-  topicStrip: {
-    paddingHorizontal: 18,
-    paddingBottom: 10,
+  statusLine: {
     flexDirection: "row",
-    justifyContent: "space-between",
     alignItems: "center",
+    gap: 7,
+    paddingHorizontal: 18,
+    paddingBottom: 12,
+  },
+  statusDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 999,
+  },
+  statusText: {
+    flexShrink: 1,
+    fontFamily: Platform.select({ ios: "Menlo", android: "monospace" }),
+    fontSize: 11,
+    color: PALETTE.inkSecondary,
+  },
+  composerDockSolid: {
+    backgroundColor: "#0c0c0b",
   },
   topicStripText: {
     fontFamily: Platform.select({ ios: "Menlo", android: "monospace" }),
@@ -979,7 +935,7 @@ const styles = StyleSheet.create({
   },
   listContent: {
     paddingHorizontal: 16,
-    gap: 10,
+    gap: 8,
   },
   emptyCard: {
     marginTop: 28,
@@ -1001,12 +957,13 @@ const styles = StyleSheet.create({
     color: PALETTE.inkSecondary,
   },
   itemCard: {
-    borderRadius: 18,
-    padding: 14,
+    borderRadius: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
     backgroundColor: PALETTE.surface,
     borderWidth: 1,
-    borderColor: PALETTE.lineStrong,
-    gap: 8,
+    borderColor: PALETTE.line,
+    gap: 7,
   },
   itemCardPressed: {
     backgroundColor: PALETTE.surfaceRaised,
