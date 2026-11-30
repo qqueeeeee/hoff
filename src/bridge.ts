@@ -42,6 +42,7 @@ function demo(cmd: string): unknown {
         pairedDeviceName: "DESKTOP-DEMO",
         lanAddress: "192.168.1.20:47812",
         linkedPeer: params.has("unlinked") ? null : { name: "Google Pixel 8", lastSeenMs: now - 90_000 },
+        networkPublic: params.has("public"),
         history: DEMO_HISTORY,
       };
     case "get_pairing":

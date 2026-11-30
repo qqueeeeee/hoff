@@ -58,6 +58,8 @@ struct DashboardSnapshot {
     lan_address: Option<String>,
     /// The phone last heard from on this pairing (set by its `hello` or any message).
     linked_peer: Option<clipboard::LinkedPeer>,
+    /// The current network is "Public" in Windows, so the firewall may block Wi-Fi direct.
+    network_public: bool,
     history: Vec<HandoffRecord>,
 }
 
@@ -191,7 +193,16 @@ fn open_external_url(url: String) -> Result<(), String> {
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
         return Err("blocked non-http URL".to_string());
     }
+    shell_open(trimmed)
+}
 
+/// Opens Windows' network settings, where the current network can be switched to Private.
+#[tauri::command]
+fn open_network_settings() -> Result<(), String> {
+    shell_open("ms-settings:network-status")
+}
+
+fn shell_open(trimmed: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         use windows_sys::Win32::UI::Shell::ShellExecuteW;
@@ -210,7 +221,7 @@ fn open_external_url(url: String) -> Result<(), String> {
             )
         } as isize;
         if rc <= 32 {
-            return Err("failed to launch browser".to_string());
+            return Err("failed to open".to_string());
         }
     }
 
@@ -322,6 +333,7 @@ fn get_dashboard_state(app: AppHandle, state: State<'_, Arc<DaemonState>>) -> Da
         paired_device_name: device_name(),
         lan_address: state.lan.address(),
         linked_peer: state.linked_peer.lock().ok().and_then(|g| g.clone()),
+        network_public: state.lan.network_public.load(Ordering::Relaxed),
         history,
     }
 }
@@ -733,6 +745,7 @@ pub fn run() {
             send_file_handoff,
             pick_and_send_file,
             open_external_url,
+            open_network_settings,
             open_received_file,
             get_pairing,
             reset_pairing,

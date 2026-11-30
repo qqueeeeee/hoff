@@ -35,6 +35,8 @@ interface DashboardSnapshot {
   lanAddress: string | null;
   /** The phone last heard from on this pairing (its `hello` or any message). */
   linkedPeer: { name: string; lastSeenMs: number } | null;
+  /** Windows calls this network Public: the firewall may block Wi-Fi direct. */
+  networkPublic: boolean;
   history: HandoffRecord[];
 }
 
@@ -380,6 +382,7 @@ function formatAgo(ms: number): string {
 
 let linkedPeer: DashboardSnapshot["linkedPeer"] = null;
 let lanAddress: string | null = null;
+let networkPublic = false;
 
 /** The link card: is a phone paired and heard from, is the relay up, is Wi-Fi direct available. */
 function renderLink(): void {
@@ -391,7 +394,11 @@ function renderLink(): void {
       linkPingEl.style.backgroundColor = color;
     }
   };
-  const transport = lanAddress ? `Wi-Fi direct on ${lanAddress.split(":")[0]}` : "relay only";
+  const transport = !lanAddress
+    ? "relay only"
+    : networkPublic
+      ? "relay only · this Wi-Fi is set to Public"
+      : `Wi-Fi direct on ${lanAddress.split(":")[0]}`;
 
   if (!linkedPeer) {
     setDot("#4a4943", false);
@@ -404,7 +411,11 @@ function renderLink(): void {
     }
     return;
   }
-  if (btnLinkAction) btnLinkAction.classList.add("hidden");
+  if (btnLinkAction) {
+    // Offer the one fix the user can make: switch the network to Private.
+    btnLinkAction.textContent = "Fix Wi-Fi";
+    btnLinkAction.classList.toggle("hidden", !networkPublic);
+  }
   if (linkTitleEl) linkTitleEl.textContent = linkedPeer.name || "Phone";
   const seen = formatAgo(linkedPeer.lastSeenMs);
   const seenLabel = seen === "now" ? "seen just now" : `seen ${seen} ago`;
@@ -884,9 +895,14 @@ async function init(): Promise<void> {
 
   linkedPeer = snapshot.linkedPeer ?? null;
   lanAddress = snapshot.lanAddress;
+  networkPublic = Boolean(snapshot.networkPublic);
   renderLink();
   if (overviewTopicEl) overviewTopicEl.textContent = "end-to-end encrypted";
   btnLinkAction?.addEventListener("click", () => {
+    if (linkedPeer && networkPublic) {
+      void invoke("open_network_settings");
+      return;
+    }
     setWorkspaceView("actions");
     const panel = document.getElementById("pair-panel");
     const show = document.getElementById("btn-show-qr");
@@ -1062,6 +1078,7 @@ async function init(): Promise<void> {
       receiveConnected = latest.receiveConnected;
       linkedPeer = latest.linkedPeer ?? null;
       lanAddress = latest.lanAddress;
+      networkPublic = Boolean(latest.networkPublic);
       renderDaemonStatus();
       renderLink();
       renderHistory();

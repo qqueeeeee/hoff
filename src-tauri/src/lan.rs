@@ -167,6 +167,9 @@ struct Blob {
 pub struct LanHub {
     port: AtomicU16,
     active: AtomicUsize,
+    /// Windows calls the current network "Public": its firewall then blocks phones from reaching
+    /// this server unless the user allowed hoff there. Refreshed in the background (see `start`).
+    pub network_public: std::sync::atomic::AtomicBool,
     blobs: Mutex<HashMap<String, Blob>>,
     mdns: Mutex<Option<(ServiceDaemon, Option<String>)>>,
 }
@@ -176,6 +179,7 @@ impl Default for LanHub {
         Self {
             port: AtomicU16::new(0),
             active: AtomicUsize::new(0),
+            network_public: std::sync::atomic::AtomicBool::new(false),
             blobs: Mutex::new(HashMap::new()),
             mdns: Mutex::new(None),
         }
@@ -275,6 +279,15 @@ pub fn start(app: AppHandle, state: Arc<DaemonState>) {
     state.lan.port.store(port, Ordering::Release);
     crate::hlog!("LAN listening on {}", state.lan.address().unwrap_or_else(|| format!("port {port}")));
     advertise(&state);
+
+    let watcher_state = Arc::clone(&state);
+    let _ = std::thread::Builder::new().name("hoff-net-profile".to_string()).spawn(move || loop {
+        let public = network_is_public();
+        if watcher_state.lan.network_public.swap(public, Ordering::Relaxed) != public {
+            crate::hlog!("network profile: {}", if public { "Public (LAN may be firewalled)" } else { "Private" });
+        }
+        std::thread::sleep(Duration::from_secs(60));
+    });
 
     let spawned = std::thread::Builder::new().name("hoff-lan-accept".to_string()).spawn(move || {
         for conn in listener.incoming() {
@@ -446,6 +459,29 @@ fn handle_debug<R: Read>(head: &Head, reader: &mut R, app: &AppHandle, state: &A
         }
         _ => Err("unknown debug route".to_string()),
     }
+}
+
+/// True if any connected Windows network profile is "Public" (no window flashes; ~0.5 s, so only
+/// ever called from the background watcher).
+fn network_is_public() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let out = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "(Get-NetConnectionProfile | Where-Object { $_.IPv4Connectivity -ne 'Disconnected' }).NetworkCategory -join ','",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        if let Ok(out) = out {
+            return String::from_utf8_lossy(&out.stdout).contains("Public");
+        }
+    }
+    false
 }
 
 /// `POST /hoff1/msg`: one inline envelope (text / link).
