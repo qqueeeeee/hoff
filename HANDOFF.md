@@ -156,6 +156,32 @@ npx --yes eas-cli build -p android --profile preview --non-interactive --no-wait
 - **`expo-notifications` Category IDs**: Do NOT use `:` or `-` in category identifiers (`HOFF_LINK`, `HOFF_TEXT`, `HOFF_FILE`).
 - **Node test warning**: `npm test` passes `7/7` tests cleanly; emits a harmless `MODULE_TYPELESS_PACKAGE_JSON` warning because `mobile/package.json` omits `"type": "module"` for Expo/Metro compatibility.
 
+### Local test factory (emulator + both apps, no EAS) — set up 2026-11-30
+- `scripts/dev-env.sh`: JDK 17 (`C:\Program Files\Microsoft\jdk-17*`), Android SDK at `%LOCALAPPDATA%\Android\Sdk`
+  (platform `android-37.0`, build-tools 37, NDK 27.1, CMake 3.22.1 **with ninja 1.12.1 swapped in** — the bundled
+  ninja 1.10 can't do long paths; original kept as `ninja-1.10.2.exe.bak`), emulator + `android-36` x86_64 image.
+- `scripts/android.sh emulator|build [abi]|install`: AVD `hoff_e2e` (headless, WHPX). Builds run in a robocopy mirror
+  at `C:\hb\m` because RN's CMake object paths exceed MAX_PATH from the real checkout (subst/junctions don't help:
+  node resolves real paths). Builds use `--no-daemon`; resident Gradle/Kotlin daemons once held ~6 GB.
+- Desktop test instance: `CARGO_TARGET_DIR=src-tauri/target-e2e npm run tauri build -- --no-bundle` (the user's
+  running `target\release\hoff.exe` is locked). `HOFF_PROFILE=e2e` = own data dir (`profiles\e2e`), own Downloads
+  folder (`Downloads\hoff-e2e`), no clipboard/shortcuts, and loopback-only `/debug/*` endpoints (`diag.rs`, `lan.rs`).
+- Phone test hooks: `HoffDebugReceiver` (adb-only via the `DUMP` permission): PAIR, SET_PEER, SEND_TEXT, SEND_FILE,
+  FEED, SAVE, STATUS, START_SYNC; each logs one `RESULT <tag>` line under logcat tag `hoff`.
+- `node scripts/e2e.mjs [--only name]`: 17 cases — link check, text/links/long text/files (300 KB, 20 MB) both ways
+  over Wi-Fi direct and relay, share sheet, Wi-Fi off fallback, reconnect, listener surviving a UI kill.
+  Emulator reaches the PC at `10.0.2.2`; mDNS discovery and Windows Firewall still need a real-device check.
+- Logs: desktop `%APPDATA%\com.hoff.daemon\hoff.log` (rotated at 2 MB; no payloads), phone `adb logcat -s hoff:I`.
+- UI previews without Tauri: `npm run build`, then `scripts/shot.sh dashboard.html out.png 640,476 "?view=actions"`
+  (`src/bridge.ts` serves demo data; `?onboarding=1`, `?unlinked=1`).
+
+### Bugs the factory found (2026-11-30)
+- Phone listener asked ntfy for `since=now` → **HTTP 400**, so the phone never received anything from the PC.
+- The in-app feed polled ntfy every 2.6 s; ntfy rate-limits per IP (phone + PC share it) → 429s. The listener now
+  keeps a local inbox (`hoff_inbox.json`); the UI polls that and only backfills from ntfy on first load / refresh.
+  Relay calls retry on 429 on both sides.
+- `expo-blur` renders see-through on Android (feed showed behind the composer); solid dock there now.
+
 ---
 
 ## 6. Known Limitations & Next Opportunities
