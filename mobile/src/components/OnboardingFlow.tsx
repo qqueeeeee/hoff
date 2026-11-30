@@ -190,7 +190,9 @@ export function OnboardingFlow({
         {step === 1 && (
           <View style={styles.stage}>
             <Text style={styles.eyebrow}>PERSONALIZE</Text>
-            <Text style={styles.stageTitle}>Choose your atmosphere</Text>
+            <Text style={styles.stageTitle}>
+              Choose your <Text style={styles.stageAccent}>atmosphere</Text>
+            </Text>
             <Text style={styles.stageSub}>
               Matches your desktop workspace and floating pill glow.
             </Text>
@@ -481,6 +483,12 @@ const styles = StyleSheet.create({
     letterSpacing: -1,
     color: PALETTE.ink,
     textAlign: "center",
+  },
+  stageAccent: {
+    fontFamily: FONT.serifItalic,
+    fontSize: 31,
+    letterSpacing: -0.2,
+    color: "#d4d2cb",
   },
   heroAccent: {
     fontFamily: FONT.serifItalic,

@@ -37,7 +37,7 @@ export function PairingPanel({ pairedDeviceName, onPaired, accent }: PairingPane
   const submit = async (raw: string) => {
     setError(null);
     if (!parsePairingUri(raw)) {
-      setError("That isn't a hoff pairing code. Copy it from hoff on your PC → Actions → Phone Pairing.");
+      setError("That isn't a hoff pairing code. Open hoff on your PC and tap “Pair phone” → Copy code.");
       handled.current = false;
       return;
     }
@@ -146,7 +146,7 @@ export function PairingPanel({ pairedDeviceName, onPaired, accent }: PairingPane
 
       {error ? <Text style={styles.error}>{error}</Text> : null}
       <Text style={styles.hint}>
-        On your PC: hoff → Actions → Phone Pairing → Show QR. The code holds a private channel and key;
+        On your PC: open hoff and click “Pair phone”. The code holds a private channel and key;
         don't share it.
       </Text>
     </View>

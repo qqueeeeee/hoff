@@ -611,9 +611,9 @@ function HoffMobileScreen() {
               onPress={() => setShowOnboarding(true)}
               style={styles.syncAlertBar}
             >
-              <Text style={styles.syncAlertText}>
+              <Text style={styles.syncAlertText} numberOfLines={1}>
                 {isRelaySupported
-                  ? "Not paired with a PC - tap to scan the QR code from hoff desktop"
+                  ? "Not paired · tap to scan the code on your PC  ›"
                   : "hoff sync is Android-only for now - iOS support is coming"}
               </Text>
             </Pressable>
@@ -639,12 +639,12 @@ function HoffMobileScreen() {
                 }}
                 style={styles.syncAlertBar}
               >
-                <Text style={styles.syncAlertText}>
+                <Text style={styles.syncAlertText} numberOfLines={1}>
                   {!syncStatus.notificationsEnabled
-                    ? "Notifications are off — tap to enable instant alerts"
+                    ? "Notifications are off · tap to turn on  ›"
                     : !syncStatus.serviceRunning
-                      ? "Background listener is stopped — tap to start live sync"
-                      : "Battery saver may pause alerts — tap to allow background sync"}
+                      ? "Background listener stopped · tap to start  ›"
+                      : "Allow background activity for instant alerts  ›"}
                 </Text>
               </Pressable>
             )}
@@ -940,17 +940,18 @@ const styles = StyleSheet.create({
     marginHorizontal: 16,
     marginBottom: 10,
     paddingHorizontal: 12,
-    paddingVertical: 9,
-    borderRadius: 12,
-    backgroundColor: "rgba(244, 193, 92, 0.12)",
+    paddingVertical: 8,
+    borderRadius: 10,
+    backgroundColor: "rgba(226, 201, 143, 0.07)",
     borderWidth: 1,
-    borderColor: "rgba(244, 193, 92, 0.35)",
+    borderColor: "rgba(226, 201, 143, 0.18)",
   },
   syncAlertText: {
     fontFamily: FONT.medium,
     fontSize: 12,
-    color: "#f4c15c",
+    color: PALETTE.amber,
   },
+
   listContent: {
     paddingHorizontal: 16,
     gap: 8,
