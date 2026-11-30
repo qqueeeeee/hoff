@@ -56,7 +56,9 @@
         "expo-build-properties",
         {
           "android": {
-            "buildArchs": ["arm64-v8a"],
+            "buildArchs": [
+              "arm64-v8a"
+            ],
             "enableMinifyInReleaseBuilds": false,
             "enableShrinkResourcesInReleaseBuilds": false,
             "enablePngCrunchInReleaseBuilds": true,
@@ -68,6 +70,13 @@
           "ios": {
             "useFrameworks": "static"
           }
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow hoff to scan the pairing QR code on your PC.",
+          "recordAudioAndroid": false
         }
       ]
     ],

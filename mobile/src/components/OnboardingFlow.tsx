@@ -5,7 +5,6 @@ import {
   Pressable,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
@@ -17,6 +16,7 @@ import {
   openAppNotificationSettings,
   requestBatteryOptimizationExemption,
 } from "../nativeSync";
+import { PairingPanel } from "./PairingPanel";
 import {
   ATMOSPHERES,
   PALETTE,
@@ -27,17 +27,17 @@ import {
 
 interface OnboardingFlowProps {
   themeId: ThemeId;
-  topic: string;
+  pairedDeviceName: string | null;
   onSelectTheme: (id: ThemeId) => void;
-  onChangeTopic: (topic: string) => void;
+  onPaired: (deviceName: string) => void;
   onFinish: () => void;
 }
 
 export function OnboardingFlow({
   themeId,
-  topic,
+  pairedDeviceName,
   onSelectTheme,
-  onChangeTopic,
+  onPaired,
   onFinish,
 }: OnboardingFlowProps) {
   const insets = useSafeAreaInsets();
@@ -227,28 +227,18 @@ export function OnboardingFlow({
 
         {step === 2 && (
           <View style={styles.stage}>
-            <Text style={styles.eyebrow}>RELAY CHANNEL</Text>
+            <Text style={styles.eyebrow}>PAIR YOUR PC</Text>
             <Text style={styles.stageTitle}>Pair with your desktop</Text>
             <Text style={styles.stageSub}>
-              Connected via ntfy.sh. Keep the default sandbox topic or enter
-              your private topic name.
+              Scan the QR code in hoff on your PC. Only paired devices can read
+              your handoffs. Everything is end-to-end encrypted.
             </Text>
 
-            <View style={styles.topicCard}>
-              <Text style={styles.topicLabel}>Active ntfy.sh Topic</Text>
-              <TextInput
-                value={topic}
-                onChangeText={onChangeTopic}
-                autoCapitalize="none"
-                autoCorrect={false}
-                placeholder="hoff_dev_sandbox_99"
-                placeholderTextColor={PALETTE.inkMuted}
-                style={styles.topicInput}
-              />
-              <Text style={styles.topicHint}>
-                Supports YouTube links, URLs, text notes &amp; image handoffs.
-              </Text>
-            </View>
+            <PairingPanel
+              pairedDeviceName={pairedDeviceName}
+              onPaired={onPaired}
+              accent={theme.dot}
+            />
           </View>
         )}
 
@@ -546,35 +536,6 @@ const styles = StyleSheet.create({
   themeSub: {
     marginTop: 2,
     fontSize: 11.5,
-    color: PALETTE.inkMuted,
-  },
-  topicCard: {
-    borderRadius: 18,
-    padding: 16,
-    backgroundColor: PALETTE.surface,
-    borderWidth: 1,
-    borderColor: PALETTE.lineStrong,
-    gap: 10,
-  },
-  topicLabel: {
-    fontSize: 12,
-    fontWeight: "500",
-    color: PALETTE.inkSecondary,
-  },
-  topicInput: {
-    height: 44,
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    backgroundColor: PALETTE.paper,
-    borderWidth: 1,
-    borderColor: PALETTE.line,
-    fontFamily: Platform.select({ ios: "Menlo", android: "monospace" }),
-    fontSize: 13,
-    color: PALETTE.ink,
-  },
-  topicHint: {
-    fontSize: 12,
-    lineHeight: 17,
     color: PALETTE.inkMuted,
   },
   permList: {

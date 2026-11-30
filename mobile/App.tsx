@@ -20,7 +20,6 @@ import * as DocumentPicker from "expo-document-picker";
 import * as Haptics from "expo-haptics";
 import * as ImagePicker from "expo-image-picker";
 import * as Notifications from "expo-notifications";
-import * as Sharing from "expo-sharing";
 import { LinearGradient } from "expo-linear-gradient";
 import { BlurView } from "expo-blur";
 import {
@@ -40,27 +39,27 @@ import {
 } from "./src/notifications";
 import {
   type NativeSyncStatus,
-  getMobileDeviceId,
   getNativeSyncStatus,
+  getPairingState,
+  isRelaySupported,
   notifyNativeAppForeground,
   openAppNotificationSettings,
+  pairWithUri,
   requestBatteryOptimizationExemption,
-  saveNativeTopic,
   startNativeBackgroundSync,
 } from "./src/nativeSync";
 import {
-  DEFAULT_NTFY_TOPIC,
   type HandoffKind,
   type MobileHandoffItem,
-  downloadFileToCache,
-  isOwnSender,
+  decryptPreview,
+  downloadAndOpen,
   isSafeHttpUrl,
   mergeHandoffItems,
-  pollTopic,
-  sendFileUri,
-  sendImageUri,
+  parsePairingUri,
+  pollFeed,
+  sendLocalFile,
   sendTextOrLink,
-} from "./src/ntfy";
+} from "./src/relay";
 import {
   ATMOSPHERES,
   PALETTE,
@@ -72,8 +71,9 @@ import {
 const STORAGE_KEYS = {
   welcomed: "hoff.welcomed.v1",
   theme: "hoff.theme.v1",
-  topic: "hoff.topic.v1",
 } as const;
+
+const MAX_AUTO_PREVIEW_BYTES = 6 * 1024 * 1024;
 
 const KIND_LABEL: Record<HandoffKind, string> = {
   youtube_handoff: "YOUTUBE",
@@ -102,7 +102,7 @@ function HoffMobileScreen() {
   const [ready, setReady] = useState(false);
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [themeId, setThemeId] = useState<ThemeId>("aurora");
-  const [topic, setTopic] = useState(DEFAULT_NTFY_TOPIC);
+  const [pairedDeviceName, setPairedDeviceName] = useState<string | null>(null);
 
   const [items, setItems] = useState<MobileHandoffItem[]>([]);
   const [refreshing, setRefreshing] = useState(false);
@@ -125,6 +125,7 @@ function HoffMobileScreen() {
   const knownIds = useRef<Set<string>>(new Set());
   const firstPollDone = useRef(false);
   const lastPollSecRef = useRef<number | null>(null);
+  const previewsRequested = useRef<Set<string>>(new Set());
 
   const theme = resolveAtmosphere(themeId);
 
@@ -153,17 +154,15 @@ function HoffMobileScreen() {
   useEffect(() => {
     void (async () => {
       try {
-        const [welcomed, savedTheme, savedTopic] = await Promise.all([
+        const [welcomed, savedTheme, pairing] = await Promise.all([
           AsyncStorage.getItem(STORAGE_KEYS.welcomed),
           AsyncStorage.getItem(STORAGE_KEYS.theme),
-          AsyncStorage.getItem(STORAGE_KEYS.topic),
+          getPairingState(),
         ]);
         if (savedTheme && savedTheme in ATMOSPHERES) {
           setThemeId(savedTheme as ThemeId);
         }
-        if (savedTopic?.trim()) {
-          setTopic(savedTopic.trim());
-        }
+        setPairedDeviceName(pairing.paired ? (pairing.deviceName ?? "PC") : null);
         setShowOnboarding(!welcomed);
       } finally {
         setReady(true);
@@ -171,22 +170,42 @@ function HoffMobileScreen() {
     })();
   }, []);
 
+  /** Decrypts image attachments in the background so the feed can show previews. */
+  const loadPreviews = useCallback((fetched: MobileHandoffItem[]) => {
+    for (const item of fetched) {
+      if (
+        item.kind !== "image_handoff" ||
+        !item.attachmentUrl ||
+        !item.envelope ||
+        (item.fileSize ?? 0) > MAX_AUTO_PREVIEW_BYTES ||
+        previewsRequested.current.has(item.id)
+      ) {
+        continue;
+      }
+      previewsRequested.current.add(item.id);
+      void decryptPreview(item)
+        .then((uri) => {
+          setItems((prev) =>
+            prev.map((it) => (it.id === item.id ? { ...it, previewUri: uri } : it)),
+          );
+        })
+        .catch(() => previewsRequested.current.delete(item.id));
+    }
+  }, []);
+
   const syncFeed = useCallback(
     async (manual = false) => {
+      if (!pairedDeviceName || !isRelaySupported) {
+        if (manual) setRefreshing(false);
+        return;
+      }
       if (manual) setRefreshing(true);
       try {
         const sinceParam =
           manual || lastPollSecRef.current === null
             ? "12h"
             : String(Math.max(0, lastPollSecRef.current - 2));
-        const [fetchedRaw, myDeviceId] = await Promise.all([
-          pollTopic(topic, sinceParam),
-          getMobileDeviceId(),
-        ]);
-        const fetched = fetchedRaw.map((item) => ({
-          ...item,
-          fromSelf: isOwnSender(item, myDeviceId),
-        }));
+        const fetched = await pollFeed(sinceParam);
         let newestInbound: MobileHandoffItem | undefined;
 
         for (const item of fetched) {
@@ -200,9 +219,14 @@ function HoffMobileScreen() {
         firstPollDone.current = true;
         lastPollSecRef.current = Math.floor(Date.now() / 1000);
         if (fetched.length > 0 || manual) {
+          // mergeHandoffItems keeps already-decrypted previews across refreshes.
           setItems((prev) =>
-            manual ? fetched : mergeHandoffItems(prev, fetched),
+            mergeHandoffItems(
+              manual ? prev.filter((p) => fetched.some((f) => f.id === p.id)) : prev,
+              fetched,
+            ),
           );
+          loadPreviews(fetched);
         }
 
         if (newestInbound) {
@@ -218,13 +242,13 @@ function HoffMobileScreen() {
         }
       } catch {
         if (manual) {
-          showPill("OFFLINE", "Could not reach ntfy.sh");
+          showPill("OFFLINE", "Could not reach the relay");
         }
       } finally {
         if (manual) setRefreshing(false);
       }
     },
-    [topic, showPill, showBigNotification],
+    [pairedDeviceName, showPill, showBigNotification, loadPreviews],
   );
 
   useEffect(() => {
@@ -236,7 +260,7 @@ function HoffMobileScreen() {
         void registerBackgroundSync();
       }
       if (Platform.OS === "android") {
-        void startNativeBackgroundSync(topic).then(() => {
+        void startNativeBackgroundSync().then(() => {
           void refreshSyncStatus();
           statusTimeout = setTimeout(() => void refreshSyncStatus(), 1500);
         });
@@ -272,23 +296,49 @@ function HoffMobileScreen() {
       if (timer) clearInterval(timer);
       sub.remove();
     };
-  }, [ready, showOnboarding, syncFeed, topic, refreshSyncStatus]);
+  }, [ready, showOnboarding, syncFeed, pairedDeviceName, refreshSyncStatus]);
 
   const handleSelectTheme = async (id: ThemeId) => {
     setThemeId(id);
     await AsyncStorage.setItem(STORAGE_KEYS.theme, id);
   };
 
-  const handleChangeTopic = async (next: string) => {
-    setTopic(next);
-    saveNativeTopic(next);
-    await AsyncStorage.setItem(STORAGE_KEYS.topic, next);
-  };
+  const handlePaired = useCallback(
+    (deviceName: string) => {
+      // New pairing = new channel: forget the old feed.
+      knownIds.current.clear();
+      previewsRequested.current.clear();
+      firstPollDone.current = false;
+      lastPollSecRef.current = null;
+      setItems([]);
+      setPairedDeviceName(deviceName);
+      showPill("PAIRED", `Paired with ${deviceName} · encrypted`);
+    },
+    [showPill],
+  );
+
+  // System camera / link taps on a `hoff://pair?...` code land here.
+  useEffect(() => {
+    const handleUrl = async (url: string | null | undefined) => {
+      if (!url || !parsePairingUri(url) || !isRelaySupported) return;
+      try {
+        handlePaired(await pairWithUri(url));
+      } catch {
+        showPill("PAIRING", "That pairing code did not work");
+      }
+    };
+    void Linking.getInitialURL().then(handleUrl);
+    const sub = Linking.addEventListener("url", ({ url }) => void handleUrl(url));
+    return () => sub.remove();
+  }, [handlePaired, showPill]);
 
   const handleFinishOnboarding = async () => {
     await AsyncStorage.setItem(STORAGE_KEYS.welcomed, "1");
     setShowOnboarding(false);
-    showPill("HOFF", `Connected to ${topic || DEFAULT_NTFY_TOPIC}`);
+    showPill(
+      "HOFF",
+      pairedDeviceName ? `Paired with ${pairedDeviceName}` : "Not paired yet - tap Setup to pair",
+    );
   };
 
   const handleSendText = async (rawInput?: string) => {
@@ -297,7 +347,7 @@ function HoffMobileScreen() {
 
     setSending(true);
     try {
-      const sent = await sendTextOrLink(topic, value);
+      const sent = await sendTextOrLink(value);
       if (!rawInput) setDraft("");
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
       showPill(
@@ -307,8 +357,8 @@ function HoffMobileScreen() {
           : formatDisplayUrl(sent.payload),
       );
       await syncFeed(false);
-    } catch {
-      showPill("ERROR", "Failed to send handoff");
+    } catch (e) {
+      showPill("ERROR", e instanceof Error ? e.message : "Failed to send handoff");
     } finally {
       setSending(false);
     }
@@ -339,12 +389,10 @@ function HoffMobileScreen() {
     const asset = res.assets[0];
     setSending(true);
     try {
-      const summary = await sendImageUri(
-        topic,
+      const summary = await sendLocalFile(
         asset.uri,
-        asset.width,
-        asset.height,
         asset.fileName,
+        asset.mimeType ?? "image/jpeg",
       );
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
       showPill("IMAGE", summary);
@@ -366,12 +414,12 @@ function HoffMobileScreen() {
     const doc = res.assets[0];
     setSending(true);
     try {
-      const summary = await sendFileUri(topic, doc.uri, doc.name, doc.size);
+      const summary = await sendLocalFile(doc.uri, doc.name, doc.mimeType);
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
       showPill("FILE", summary);
       await syncFeed(false);
     } catch {
-      showPill("ERROR", "File upload failed (max 15 MB)");
+      showPill("ERROR", "File upload failed (max 14 MB)");
     } finally {
       setSending(false);
     }
@@ -398,28 +446,35 @@ function HoffMobileScreen() {
         return;
       }
       if (item.kind === "image_handoff" && item.attachmentUrl) {
-        setLightboxItem(item);
+        if (item.previewUri) {
+          setLightboxItem(item);
+          return;
+        }
+        showPill("DECRYPTING", item.fileName ?? "Image");
+        try {
+          const previewUri = await decryptPreview(item);
+          setLightboxItem({ ...item, previewUri });
+        } catch {
+          showPill("ERROR", "Could not decrypt image");
+        }
         return;
       }
-      if (item.kind === "file_handoff") {
-        const downloadUrl = item.attachmentUrl ?? item.payload;
-        if (!isSafeHttpUrl(downloadUrl)) {
+      if (item.kind === "file_handoff" || item.kind === "image_handoff") {
+        if (item.lanUrl) {
+          // > 14 MB desktop file served on the LAN; only works on the same Wi-Fi.
+          await Linking.openURL(item.lanUrl);
+          return;
+        }
+        if (!item.attachmentUrl) {
           showPill("FILE", item.payload);
           return;
         }
-        showPill("DOWNLOADING", item.attachmentName ?? "Fetching file...");
+        showPill("DOWNLOADING", item.fileName ?? "Fetching file...");
         try {
-          const localUri = await downloadFileToCache(
-            downloadUrl,
-            item.attachmentName,
-          );
-          if (await Sharing.isAvailableAsync()) {
-            await Sharing.shareAsync(localUri);
-          } else {
-            await Linking.openURL(downloadUrl);
-          }
-        } catch {
-          await Linking.openURL(downloadUrl);
+          await downloadAndOpen(item);
+          showPill("SAVED", `Downloads/hoff/${item.fileName ?? ""}`);
+        } catch (e) {
+          showPill("ERROR", e instanceof Error ? e.message : "Download failed");
         }
         return;
       }
@@ -482,9 +537,9 @@ function HoffMobileScreen() {
       {showOnboarding ? (
         <OnboardingFlow
           themeId={themeId}
-          topic={topic}
+          pairedDeviceName={pairedDeviceName}
           onSelectTheme={(id) => void handleSelectTheme(id)}
-          onChangeTopic={(t) => void handleChangeTopic(t)}
+          onPaired={handlePaired}
           onFinish={() => void handleFinishOnboarding()}
         />
       ) : (
@@ -550,7 +605,9 @@ function HoffMobileScreen() {
           </View>
 
           <View style={styles.topicStrip}>
-            <Text style={styles.topicStripText}>ntfy.sh/{topic}</Text>
+            <Text style={styles.topicStripText}>
+              {pairedDeviceName ? `🔒 ${pairedDeviceName}` : "Not paired"}
+            </Text>
             <Pressable
               onPress={() => {
                 const sample: MobileHandoffItem = items[0] ?? {
@@ -570,7 +627,21 @@ function HoffMobileScreen() {
             </Pressable>
           </View>
 
+          {!pairedDeviceName && (
+            <Pressable
+              onPress={() => setShowOnboarding(true)}
+              style={styles.syncAlertBar}
+            >
+              <Text style={styles.syncAlertText}>
+                {isRelaySupported
+                  ? "Not paired with a PC - tap to scan the QR code from hoff desktop"
+                  : "hoff sync is Android-only for now - iOS support is coming"}
+              </Text>
+            </Pressable>
+          )}
+
           {Platform.OS === "android" &&
+            pairedDeviceName &&
             syncStatus &&
             (!syncStatus.notificationsEnabled ||
               !syncStatus.serviceRunning ||
@@ -580,7 +651,7 @@ function HoffMobileScreen() {
                   if (!syncStatus.notificationsEnabled) {
                     void openAppNotificationSettings();
                   } else if (!syncStatus.serviceRunning) {
-                    void startNativeBackgroundSync(topic).then(() => {
+                    void startNativeBackgroundSync().then(() => {
                       void refreshSyncStatus();
                     });
                   } else if (!syncStatus.batteryUnrestricted) {
@@ -648,10 +719,10 @@ function HoffMobileScreen() {
                   </Text>
                 </View>
 
-                {item.kind === "image_handoff" && item.attachmentUrl ? (
+                {item.kind === "image_handoff" && item.previewUri ? (
                   <View style={styles.imagePreviewWrap}>
                     <Image
-                      source={{ uri: item.attachmentUrl }}
+                      source={{ uri: item.previewUri }}
                       style={styles.imagePreview}
                       resizeMode="cover"
                     />
@@ -741,7 +812,7 @@ function HoffMobileScreen() {
       )}
 
       <ImageLightbox
-        uri={lightboxItem?.attachmentUrl ?? null}
+        uri={lightboxItem?.previewUri ?? null}
         caption={lightboxItem?.payload}
         onClose={() => setLightboxItem(null)}
       />

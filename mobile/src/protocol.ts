@@ -9,22 +9,24 @@ export interface MobileHandoffItem {
   id: string;
   kind: HandoffKind;
   payload: string;
-  title?: string;
   timestampSec: number;
-  attachmentUrl?: string;
-  attachmentName?: string;
   sender?: string;
   fromSelf?: boolean;
+  /** File metadata from the sealed envelope (images / files). */
+  fileName?: string;
+  fileMime?: string;
+  fileSize?: number;
+  fileVia?: "attachment" | "lan";
+  /** ntfy URL of the *encrypted* blob. Never render it directly; decrypt natively first. */
+  attachmentUrl?: string;
+  /** LAN beam URL for > 14 MB desktop files (its secret token travels only inside the envelope). */
+  lanUrl?: string;
+  /** Envelope JSON handed back to native code to download + decrypt the attachment. */
+  envelope?: string;
+  /** file:// URI of a locally decrypted image preview, filled in lazily. */
+  previewUri?: string;
 }
 
-export function isOwnSender(
-  item: Pick<MobileHandoffItem, "sender">,
-  deviceId?: string | null,
-): boolean {
-  return Boolean(deviceId && item.sender && item.sender === deviceId);
-}
-
-export const DEFAULT_NTFY_TOPIC = "hoff_dev_sandbox_99";
 const MAX_PAYLOAD_CHARS = 8192;
 const MAX_FEED_ITEMS = 80;
 
@@ -93,121 +95,96 @@ export function classifyTextInput(raw: string): {
   return { kind: "text_handoff", payload: trimmed };
 }
 
-interface RawNtfyMessage {
-  id?: string;
-  time?: number;
-  event?: string;
-  title?: string;
-  message?: string;
-  attachment?: {
-    name?: string;
-    url?: string;
-    type?: string;
+const TOPIC_RE = /^hoff_[a-z2-7]{26}$/;
+const B64URL_32_RE = /^[A-Za-z0-9_-]{43}=?$/;
+
+/**
+ * Cheap client-side shape check for a `hoff://pair?...` code (protocol/PROTOCOL.md §1) so the UI
+ * can give instant feedback. Native code re-validates and is the authority.
+ */
+export function parsePairingUri(
+  raw: string,
+): { topic: string; deviceName: string } | null {
+  const match = /^hoff:\/\/pair\?(.*)$/.exec(raw.trim());
+  if (!match) return null;
+  const params = new Map<string, string>();
+  for (const part of match[1].split("&")) {
+    const eq = part.indexOf("=");
+    if (eq <= 0) continue;
+    try {
+      params.set(part.slice(0, eq), decodeURIComponent(part.slice(eq + 1)));
+    } catch {
+      return null;
+    }
+  }
+  const topic = params.get("t") ?? "";
+  const key = params.get("k") ?? "";
+  if (params.get("v") !== "1" || !TOPIC_RE.test(topic) || !B64URL_32_RE.test(key)) {
+    return null;
+  }
+  return {
+    topic,
+    deviceName: sanitizeInboundText(params.get("n") ?? "").slice(0, 64) || "PC",
   };
 }
 
-export function parseNtfyLine(line: string): MobileHandoffItem | null {
-  if (!line.trim()) return null;
-  let parsed: RawNtfyMessage;
+const KINDS = new Set<string>([
+  "youtube_handoff",
+  "url_handoff",
+  "text_handoff",
+  "image_handoff",
+  "file_handoff",
+]);
+
+/**
+ * Validates the JSON the native module returns from `fetchFeed` (decrypted there). Defensive:
+ * drops anything malformed and re-applies the URL / control-character rules.
+ */
+export function parseFeedJson(json: string): MobileHandoffItem[] {
+  let raw: unknown;
   try {
-    parsed = JSON.parse(line) as RawNtfyMessage;
+    raw = JSON.parse(json);
   } catch {
-    return null;
+    return [];
   }
+  if (!Array.isArray(raw)) return [];
 
-  if (parsed.event !== "message" || !parsed.id) return null;
-
-  const timestampSec = parsed.time ?? Math.floor(Date.now() / 1000);
-  const rawMessage = parsed.message ?? "";
-  const safeAttachmentUrl =
-    parsed.attachment?.url && isSafeHttpUrl(parsed.attachment.url)
-      ? parsed.attachment.url
-      : undefined;
-
-  try {
-    const inner = JSON.parse(rawMessage) as {
-      type?: string;
-      payload?: string;
-      sender?: string;
-    };
-    if (
-      inner &&
-      typeof inner.payload === "string" &&
-      (inner.type === "youtube_handoff" ||
-        inner.type === "url_handoff" ||
-        inner.type === "text_handoff" ||
-        inner.type === "image_handoff" ||
-        inner.type === "file_handoff")
-    ) {
-      const cleanedPayload = sanitizeInboundText(inner.payload);
-      if (!cleanedPayload) return null;
-
-      if (
-        (inner.type === "youtube_handoff" || inner.type === "url_handoff") &&
-        !isSafeHttpUrl(cleanedPayload)
-      ) {
-        return null;
-      }
-
-      const attachmentUrl =
-        safeAttachmentUrl ??
-        (inner.type === "file_handoff" && isSafeHttpUrl(cleanedPayload)
-          ? cleanedPayload
-          : undefined);
-      const attachmentName =
-        parsed.attachment?.name ??
-        (attachmentUrl
-          ? decodeURIComponent(
-              attachmentUrl.split("/").pop()?.split("?")[0] || "handoff.bin",
-            )
-          : undefined);
-
-      const cleanedSender =
-        typeof inner.sender === "string" && inner.sender.trim()
-          ? inner.sender.trim()
-          : undefined;
-
-      return {
-        id: parsed.id,
-        kind: inner.type,
-        payload:
-          inner.type === "file_handoff" && parsed.title
-            ? sanitizeInboundText(parsed.title.replace(/^File Handoff · /, ""))
-            : cleanedPayload,
-        title: parsed.title ? sanitizeInboundText(parsed.title) : undefined,
-        timestampSec,
-        attachmentUrl,
-        attachmentName,
-        sender: cleanedSender,
-      };
+  const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+  const out: MobileHandoffItem[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const e = entry as Record<string, unknown>;
+    if (typeof e.id !== "string" || !e.id || typeof e.kind !== "string" || !KINDS.has(e.kind)) {
+      continue;
     }
-  } catch {
-    // Plain message fallback
-  }
-
-  if (safeAttachmentUrl) {
-    const isImage = parsed.attachment?.type?.startsWith("image/") ?? false;
-    return {
-      id: parsed.id,
-      kind: isImage ? "image_handoff" : "file_handoff",
-      payload: sanitizeInboundText(
-        parsed.attachment?.name ?? (isImage ? "Image handoff" : "File handoff"),
-      ),
-      timestampSec,
-      attachmentUrl: safeAttachmentUrl,
-      attachmentName: parsed.attachment?.name,
+    const kind = e.kind as HandoffKind;
+    const payload = sanitizeInboundText(typeof e.payload === "string" ? e.payload : "");
+    if ((kind === "youtube_handoff" || kind === "url_handoff") && !isSafeHttpUrl(payload)) {
+      continue;
+    }
+    const fileName = str(e.fileName);
+    const attachmentUrl = str(e.attachmentUrl);
+    const lanUrl = str(e.lanUrl);
+    const item: MobileHandoffItem = {
+      id: e.id,
+      kind,
+      payload: payload || (fileName ? sanitizeInboundText(fileName) : ""),
+      timestampSec:
+        typeof e.timestampSec === "number" ? e.timestampSec : Math.floor(Date.now() / 1000),
+      sender: str(e.sender),
+      fromSelf: e.fromSelf === true,
+      fileName: fileName ? sanitizeInboundText(fileName) : undefined,
+      fileMime: str(e.fileMime),
+      fileSize: typeof e.fileSize === "number" ? e.fileSize : undefined,
+      fileVia: e.fileVia === "attachment" || e.fileVia === "lan" ? e.fileVia : undefined,
+      attachmentUrl: attachmentUrl && isSafeHttpUrl(attachmentUrl) ? attachmentUrl : undefined,
+      lanUrl: lanUrl && isSafeHttpUrl(lanUrl) ? lanUrl : undefined,
+      envelope: str(e.envelope),
     };
+    if (!item.payload) continue;
+    out.push(item);
   }
-
-  const classified = classifyTextInput(rawMessage);
-  if (!classified) return null;
-
-  return {
-    id: parsed.id,
-    kind: classified.kind,
-    payload: classified.payload,
-    timestampSec,
-  };
+  return out;
 }
 
 export function mergeHandoffItems(
@@ -216,7 +193,10 @@ export function mergeHandoffItems(
 ): MobileHandoffItem[] {
   const byId = new Map<string, MobileHandoffItem>();
   for (const item of existing) byId.set(item.id, item);
-  for (const item of incoming) byId.set(item.id, item);
+  for (const item of incoming) {
+    const prev = byId.get(item.id);
+    byId.set(item.id, prev?.previewUri ? { ...item, previewUri: prev.previewUri } : item);
+  }
   return Array.from(byId.values())
     .sort((a, b) => b.timestampSec - a.timestampSec)
     .slice(0, MAX_FEED_ITEMS);

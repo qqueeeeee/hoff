@@ -2,7 +2,8 @@
 
 Last updated: `2026-11-30`  
 Workspace: `C:\Users\que\projects\hoff`  
-Default relay channel: `https://ntfy.sh/hoff_dev_sandbox_99`
+Relay: `ntfy.sh`, per-pairing random topic, **end-to-end encrypted** (`hoff1` protocol, see `protocol/PROTOCOL.md`).
+Git: monorepo initialised 2026-11-30 (old `mobile/.git` template repo moved to `..\hoff-mobile-git-backup`).
 
 `hoff` is a cross-device handoff daemon & mobile companion for sharing YouTube links, URLs, text notes, clipboard screenshots/images, and files between a Windows desktop (Tauri v2 + Rust) and mobile (Expo / React Native).
 
@@ -36,10 +37,11 @@ Default relay channel: `https://ntfy.sh/hoff_dev_sandbox_99`
 - `package.json`: Expo `~58.1.0`, React `19.3.0`, React Native `0.88.1` (New Architecture / Bridgeless active).
 - `app.json`: Bundle/package `com.hoff.mobile`, URL scheme `hoff`, `expo-notifications`, `expo-background-task`, `./plugins/withHoffSyncService`, `expo-build-properties` (`arm64-v8a` only, minify/shrink disabled).
 - `eas.json`: `preview` profile builds Android `.apk` (`distribution: "internal"`); `production` builds `.aab`.
-- `plugins/withHoffSyncService.js`: Expo Config Plugin injecting Android native files (`HoffDeviceId.kt`, `HoffSyncService.kt`, `HoffActionReceiver.kt`, `HoffBootReceiver.kt`, `HoffShareActivity.kt`, `HoffSyncModule.kt`, `HoffSyncPackage.kt`), manifest permissions/service/receivers/activity, and `MainApplication.kt` registration.
-- `src/protocol.ts`: Pure TypeScript protocol parsing, YouTube/URL classification, control-char sanitization, HTTP/HTTPS scheme guard, `sender` extraction & `isOwnSender`, `mergeHandoffItems`.
-- `src/ntfy.ts`: Mobile `pollTopic`, `sendTextOrLink`, `sendImageUri`, `sendFileUri`, `downloadFileToCache` (includes `sender` via `getMobileDeviceId()`).
-- `src/nativeSync.ts`: JS bridge for `NativeModules.HoffSyncBridge` (`startNativeBackgroundSync`, `stopNativeBackgroundSync`, `notifyNativeAppForeground`, `saveNativeTopic`, `getNativeSyncStatus`, `getMobileDeviceId`, `requestBatteryOptimizationExemption`, `openAppNotificationSettings`).
+- `plugins/withHoffSyncService.js`: Expo Config Plugin that copies **`plugins/android/*.kt`** (real Kotlin files, no longer template strings) into the generated project, plus manifest permissions/service/receivers/activity and `MainApplication.kt` registration. Kotlin: `HoffCrypto` (hoff1 seal/open + shared sanitizers/classifier), `HoffPairing`, `HoffRelay` (all ntfy I/O), `HoffSyncService`, `HoffShareActivity`, `HoffSyncModule` (JS bridge), `HoffActionReceiver`, `HoffBootReceiver`, `HoffDeviceId`, `HoffSyncPackage`.
+- `src/protocol.ts`: Pure TS helpers: classification, sanitization, scheme guard, `parsePairingUri`, `parseFeedJson` (validates native feed output), `mergeHandoffItems`.
+- `src/relay.ts` (was `ntfy.ts`): thin wrappers over the native bridge — `pollFeed`, `sendTextOrLink`, `sendLocalFile`, `downloadAndOpen`, `decryptPreview`. **The pairing key never enters JS.**
+- `src/nativeSync.ts`: JS bridge for `NativeModules.HoffSyncBridge` (pairing, send/feed, service control, status, battery/notification settings). `isRelaySupported` is false on iOS.
+- `src/components/PairingPanel.tsx`: QR scanner + paste-code pairing UI (used in onboarding step 3).
 - `src/notifications.ts`: `expo-notifications` channel/category setup and iOS-only `HOFF_BACKGROUND_SYNC` registration (explicitly unregisters on Android to avoid WorkManager duplicate notifications).
 - `src/components/OnboardingFlow.tsx`: 4-step wizard (`Welcome` → `Atmosphere` → `Relay Channel` → `Instant Alerts` permissions/battery setup).
 - `src/components/BigHandoffBanner.tsx`, `DynamicPillToast.tsx`, `ImageLightbox.tsx`.
@@ -50,37 +52,25 @@ Default relay channel: `https://ntfy.sh/hoff_dev_sandbox_99`
 
 ---
 
-## 3. Protocol & Anti-Echo Design
+## 3. Protocol (`hoff1`, E2E encrypted) — spec: `protocol/PROTOCOL.md`
 
-### Wire Formats (`https://ntfy.sh/<topic>`)
-1. **Text / YouTube / URL / >14 MB LAN File Handoff (`POST`)**:
-   - Content-Type: `application/json`
-   - Optional headers: `X-Click: <url>`, `X-Title: File Handoff · <name> (<size>)`
-   - Body:
-     ```json
-     {
-       "type": "youtube_handoff | url_handoff | text_handoff | image_handoff | file_handoff",
-       "payload": "...",
-       "sender": "pc_... | mob_..."
-     }
-     ```
-2. **Cloud Image / File Upload `<= 14 MB` (`PUT`)**:
-   - Headers: `Filename`, `Title` (`"Image Handoff"` or `"File Handoff"`), `Message` (stringified JSON `{"type":..., "payload":..., "sender":...}`).
-   - Raw bytes in HTTP body; `ntfy.sh` emits `attachment: { name, type, url }` on inbound poll/SSE/NDJSON lines.
-
-### Device Sender Identification (Echo Prevention)
-- **Desktop**: `read_or_create_device_id()` in `src-tauri/src/lib.rs` persists `pc_<16 hex>` to `app_data_dir()/device_id.txt`. `handle_inbound_line` drops matching `sender` (and also keeps `remove_outbound_if_present` fallback).
-- **Mobile**: `HoffDeviceId.kt` computes `"mob_" + sha256(ANDROID_ID + ":" + packageName).take(8 bytes hex)` identically across the UI process, `HoffShareActivity`, and `:sync` `HoffSyncService`. On iOS/fallback, `nativeSync.ts` persists `"mob_..."` in `AsyncStorage` (`hoff.deviceId.v1`).
-  - `HoffSyncService.kt`, `notifications.ts` background task, and `App.tsx` ignore alerts/notifications for messages whose `sender` equals the device's own ID.
-  - `App.tsx` tags matching items `fromSelf: true` so the mobile feed shows `SENT · <KIND>` cleanly.
-
-### Security Guardrails Already Enforced
-- Both Rust (`is_safe_http_url`) and TS/Kotlin strictly accept only `http:` / `https:` URLs with a non-empty host; `javascript:`, `file:`, `data:`, etc. are dropped.
-- Control characters (`< 32` except `\t`, `\r`, `\n`, and `127`) are stripped; payloads are bounded (`8192` chars).
-- Header filenames strip `\r`/`\n` and unsafe characters (`sanitize_header_filename`).
-- LAN file beams require constant-time verification of a 128-bit random URL path token (`constant_time_eq`) and serve with `X-Content-Type-Options: nosniff` + `Content-Disposition: attachment`.
-
----
+- **Pairing**: desktop generates a random topic (`hoff_` + 26 base32 chars) and 256-bit key on first run
+  (`app_data_dir()/pairing.json`) and shows `hoff://pair?v=1&t=…&k=…&n=…` as a QR code (onboarding step
+  "Pair Your Phone" and Actions → Phone Pairing; "Reset pairing" rotates both). Phone scans it
+  (`expo-camera`), pastes it, or opens the `hoff://` deep link; stored natively in `filesDir/hoff_pairing.json`.
+- **Envelope**: every ntfy message body is `"hoff1." + b64url(nonce ‖ AES-256-GCM(json))` with
+  AAD `"hoff1:" + topic`. JSON = `{v, id, from, ts, type, payload, file?}`. No plaintext headers
+  (`X-Click`/`Title` removed). Envelopes > 3800 bytes (long text) go as attachments.
+- **Attachments ≤ 14 MB**: `PUT` sealed bytes as `hoff.bin` with AAD `"hoff1:file:" + topic + ":" + id`;
+  envelope rides in the `Message` header. Receivers download + decrypt (desktop → `Downloads\hoff\`,
+  phone → `Downloads/hoff` via MediaStore, previews → app cache).
+- **> 14 MB** (desktop → phone): LAN beam as before, but its URL/token only travels inside the envelope.
+- **Receiver rules**: drop anything that doesn't decrypt (closes the old clipboard-injection hole),
+  echo (`from` == own id), replays (`ts` outside −24 h/+1 h), duplicate `id`s, unsafe URL schemes.
+- **Cross-language check**: `protocol/vectors.json` (regenerate with `node protocol/gen-vectors.mjs`) is
+  asserted by Rust (`crypto.rs`, `pairing.rs`) and Node/WebCrypto (`mobile/src/__tests__`). Kotlin uses
+  stock `javax.crypto` AES/GCM with the same layout.
+- **Breaking**: pre-`hoff1` builds can't talk to these builds.
 
 ## 4. Key Implementation Details & Resolved Bugs
 
@@ -156,14 +146,14 @@ npx --yes eas-cli build -p android --profile preview --non-interactive --no-wait
 ```
 - **CRITICAL GOTCHA (Android Release Crash)**: Keep `enableMinifyInReleaseBuilds: false` and `enableShrinkResourcesInReleaseBuilds: false` in `mobile/app.json`. Enabling R8/resource shrinking previously stripped `expo.modules.**` classes and `@drawable/notification_icon`, crashing the APK immediately on launch. `buildArchs: ["arm64-v8a"]` already keeps APK size small safely.
 - **`expo-notifications` Category IDs**: Do NOT use `:` or `-` in category identifiers (`HOFF_LINK`, `HOFF_TEXT`, `HOFF_FILE`).
-- **Node test warning**: `npm test` passes `4/4` tests cleanly; emits a harmless `MODULE_TYPELESS_PACKAGE_JSON` warning because `mobile/package.json` omits `"type": "module"` for Expo/Metro compatibility.
+- **Node test warning**: `npm test` passes `6/6` tests cleanly; emits a harmless `MODULE_TYPELESS_PACKAGE_JSON` warning because `mobile/package.json` omits `"type": "module"` for Expo/Metro compatibility.
 
 ---
 
 ## 6. Known Limitations & Next Opportunities
 
 1. **iOS parity**: Persistent zero-latency background notifications (`HoffSyncService`) and native Share Sheet (`HoffShareActivity`) are Android-only right now. Full iOS equivalents require Apple signing/Xcode + APNs push relay and a separate iOS Share Extension target.
-2. **Custom topic on Desktop**: Mobile lets users edit the `ntfy.sh` topic during onboarding (`AsyncStorage` + `hoff_ui_prefs`), whereas Desktop still hardcodes `NTFY_TOPIC = "hoff_dev_sandbox_99"` in `src-tauri/src/clipboard.rs`. Exposing topic configuration on desktop (using the same `app_data_dir()` pattern as `shortcut.txt`) would unlock private pairing.
-3. **Public relay privacy**: Currently `ntfy.sh/hoff_dev_sandbox_99` is an unauthenticated public `ntfy.sh` topic (`GET/POST/PUT` visible to anyone knowing the topic name). Adding custom topic generation + optional E2E encryption or private relay auth would harden privacy.
-4. **Desktop inbound attachment actions**: Desktop now parses `attachment.url` into `actionUrl` with `Open ↓` in `dashboard.ts`, rather than auto-downloading inbound mobile files/screenshots directly to `Downloads`.
+2. **Roadmap (agreed 2026-11-30)**: ✅ step 1 pairing + E2E on ntfy. Next: (2) direct LAN transport w/ mDNS + pinned TLS replacing `file_beam`, (3) own relay + FCM to drop the persistent foreground service, (4) one Rust core (UniFFI) replacing the Rust/Kotlin/TS triplication.
+3. **Remaining metadata leak**: ntfy still sees timing, sizes and IPs; LAN beam bytes (>14 MB) are not encrypted in transit (URL token is secret).
+4. **iOS**: send/receive is dark until iOS gets a crypto implementation (WebCrypto vectors test in `mobile/src/__tests__` is the reference).
 5. **FCM Push Migration (deferred)**: When ready to remove Android's persistent `"hoff background sync"` ongoing foreground notification completely, replace `HoffSyncService`'s SSE socket with a tiny REST relay + Firebase Cloud Messaging (`google-services.json` + FCM push handler).

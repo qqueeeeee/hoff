@@ -132,10 +132,10 @@ export function BigHandoffBanner({
           </Pressable>
         </View>
 
-        {item.kind === "image_handoff" && item.attachmentUrl ? (
+        {item.kind === "image_handoff" && item.previewUri ? (
           <View style={styles.imageRow}>
             <Image
-              source={{ uri: item.attachmentUrl }}
+              source={{ uri: item.previewUri }}
               style={styles.thumb}
               resizeMode="cover"
             />

@@ -3,13 +3,8 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as BackgroundTask from "expo-background-task";
 import * as Notifications from "expo-notifications";
 import * as TaskManager from "expo-task-manager";
-import { getMobileDeviceId } from "./nativeSync";
-import {
-  DEFAULT_NTFY_TOPIC,
-  type MobileHandoffItem,
-  isOwnSender,
-  pollTopic,
-} from "./ntfy";
+import { isRelaySupported } from "./nativeSync";
+import { type MobileHandoffItem, pollFeed } from "./relay";
 
 export const ANDROID_CHANNEL_ID = "hoff_handoffs";
 export const BACKGROUND_SYNC_TASK = "HOFF_BACKGROUND_SYNC";
@@ -23,7 +18,6 @@ const CATEGORY_FILE = "HOFF_FILE";
 
 const BG_SEEN_IDS_KEY = "hoff.bg.seenIds.v1";
 const BG_LAST_SEC_KEY = "hoff.bg.lastSec.v1";
-const TOPIC_KEY = "hoff.topic.v1";
 
 let handlerConfigured = false;
 
@@ -146,13 +140,15 @@ try {
   if (!TaskManager.isTaskDefined(BACKGROUND_SYNC_TASK)) {
     TaskManager.defineTask(BACKGROUND_SYNC_TASK, async () => {
       try {
-        const [savedTopic, savedLastSec, savedSeenRaw] = await Promise.all([
-          AsyncStorage.getItem(TOPIC_KEY),
+        // iOS has no native relay module yet (crypto lives in Android native code).
+        if (!isRelaySupported) {
+          return BackgroundTask.BackgroundTaskResult.Success;
+        }
+        const [savedLastSec, savedSeenRaw] = await Promise.all([
           AsyncStorage.getItem(BG_LAST_SEC_KEY),
           AsyncStorage.getItem(BG_SEEN_IDS_KEY),
         ]);
 
-        const topic = savedTopic?.trim() || DEFAULT_NTFY_TOPIC;
         const since = savedLastSec
           ? String(Math.max(0, Number(savedLastSec) - 2))
           : "15m";
@@ -161,13 +157,8 @@ try {
           : [];
         const seenSet = new Set(seenList);
 
-        const [fetched, myDeviceId] = await Promise.all([
-          pollTopic(topic, since),
-          getMobileDeviceId(),
-        ]);
-        const fresh = fetched.filter(
-          (it) => !seenSet.has(it.id) && !isOwnSender(it, myDeviceId),
-        );
+        const fetched = await pollFeed(since);
+        const fresh = fetched.filter((it) => !seenSet.has(it.id) && !it.fromSelf);
 
         for (const item of fresh.slice(0, 3)) {
           await presentHandoffNotification(item);

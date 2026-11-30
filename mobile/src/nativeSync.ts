@@ -1,8 +1,10 @@
 import { Linking, NativeModules, Platform } from "react-native";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 
-const DEVICE_ID_STORAGE_KEY = "hoff.deviceId.v1";
-let cachedDeviceId: string | null = null;
+/**
+ * JS bridge to the native Android module (`HoffSyncModule.kt`). All crypto and relay I/O is
+ * native; the pairing key never enters JS. iOS has no native module yet, so the relay functions
+ * reject there (see `isRelaySupported`).
+ */
 
 export interface NativeSyncStatus {
   bridgeAvailable: boolean;
@@ -10,13 +12,26 @@ export interface NativeSyncStatus {
   notificationsEnabled: boolean;
   batteryUnrestricted: boolean;
   sseConnected: boolean;
-  topic: string;
+  paired: boolean;
+  pairedDeviceName?: string | null;
+}
+
+export interface PairingState {
+  paired: boolean;
+  deviceName?: string | null;
 }
 
 interface HoffSyncBridgeType {
-  startSync(topic: string): Promise<boolean>;
+  getPairing(): Promise<PairingState>;
+  pairWithUri(uri: string): Promise<{ deviceName: string }>;
+  unpair(): Promise<boolean>;
+  sendText(text: string): Promise<{ kind: string; payload: string }>;
+  sendFile(uri: string, fileName: string | null, mime: string | null): Promise<string>;
+  fetchFeed(since: string): Promise<string>;
+  downloadAndOpen(envelopeJson: string, attachmentUrl: string): Promise<string>;
+  decryptToCache(envelopeJson: string, attachmentUrl: string): Promise<string>;
+  startSync(): Promise<boolean>;
   stopSync(): Promise<boolean>;
-  saveTopic(topic: string): void;
   getDeviceId(): Promise<string>;
   setAppForeground(inForeground: boolean): void;
   isSyncRunning(): Promise<boolean>;
@@ -27,37 +42,66 @@ interface HoffSyncBridgeType {
 
 const bridge = NativeModules.HoffSyncBridge as HoffSyncBridgeType | undefined;
 
-export async function startNativeBackgroundSync(topic: string): Promise<boolean> {
-  if (Platform.OS !== "android" || !bridge) return false;
+export const isRelaySupported = Platform.OS === "android" && Boolean(bridge);
+
+export function requireBridge(): HoffSyncBridgeType {
+  if (Platform.OS !== "android" || !bridge) {
+    throw new Error("hoff sync isn't available on this platform yet");
+  }
+  return bridge;
+}
+
+const OFFLINE_STATUS: NativeSyncStatus = {
+  bridgeAvailable: false,
+  serviceRunning: false,
+  notificationsEnabled: false,
+  batteryUnrestricted: false,
+  sseConnected: false,
+  paired: false,
+};
+
+export async function getPairingState(): Promise<PairingState> {
+  if (!isRelaySupported) return { paired: false };
   try {
-    return await bridge.startSync(topic);
+    return await requireBridge().getPairing();
+  } catch {
+    return { paired: false };
+  }
+}
+
+/** Throws with a user-readable message if the code is invalid. */
+export async function pairWithUri(uri: string): Promise<string> {
+  const res = await requireBridge().pairWithUri(uri.trim());
+  return res.deviceName;
+}
+
+export async function unpair(): Promise<void> {
+  if (!isRelaySupported) return;
+  await requireBridge().unpair();
+}
+
+export async function startNativeBackgroundSync(): Promise<boolean> {
+  if (!isRelaySupported) return false;
+  try {
+    return await requireBridge().startSync();
   } catch {
     return false;
   }
 }
 
 export async function stopNativeBackgroundSync(): Promise<boolean> {
-  if (Platform.OS !== "android" || !bridge) return false;
+  if (!isRelaySupported) return false;
   try {
-    return await bridge.stopSync();
+    return await requireBridge().stopSync();
   } catch {
     return false;
   }
 }
 
 export function notifyNativeAppForeground(inForeground: boolean): void {
-  if (Platform.OS !== "android" || !bridge) return;
+  if (!isRelaySupported) return;
   try {
-    bridge.setAppForeground(inForeground);
-  } catch {
-    // No-op if native bridge not present
-  }
-}
-
-export function saveNativeTopic(topic: string): void {
-  if (Platform.OS !== "android" || !bridge?.saveTopic) return;
-  try {
-    bridge.saveTopic(topic);
+    requireBridge().setAppForeground(inForeground);
   } catch {
     // No-op if native bridge not present
   }
@@ -65,75 +109,27 @@ export function saveNativeTopic(topic: string): void {
 
 export async function getNativeSyncStatus(): Promise<NativeSyncStatus | null> {
   if (Platform.OS !== "android") return null;
-  if (!bridge?.getSyncStatus) {
-    return {
-      bridgeAvailable: false,
-      serviceRunning: false,
-      notificationsEnabled: false,
-      batteryUnrestricted: false,
-      sseConnected: false,
-      topic: "",
-    };
-  }
+  if (!bridge?.getSyncStatus) return OFFLINE_STATUS;
   try {
     return await bridge.getSyncStatus();
   } catch {
-    return {
-      bridgeAvailable: false,
-      serviceRunning: false,
-      notificationsEnabled: false,
-      batteryUnrestricted: false,
-      sseConnected: false,
-      topic: "",
-    };
+    return OFFLINE_STATUS;
   }
 }
 
 export async function requestBatteryOptimizationExemption(): Promise<boolean> {
-  if (Platform.OS !== "android" || !bridge?.requestIgnoreBatteryOptimizations) {
-    return false;
-  }
+  if (!isRelaySupported) return false;
   try {
-    return await bridge.requestIgnoreBatteryOptimizations();
+    return await requireBridge().requestIgnoreBatteryOptimizations();
   } catch {
     return false;
-  }
-}
-
-export async function getMobileDeviceId(): Promise<string> {
-  if (cachedDeviceId) return cachedDeviceId;
-
-  if (Platform.OS === "android" && bridge?.getDeviceId) {
-    try {
-      const nativeId = (await bridge.getDeviceId()).trim();
-      if (nativeId) {
-        cachedDeviceId = nativeId;
-        return nativeId;
-      }
-    } catch {
-      // Fall back to AsyncStorage
-    }
-  }
-
-  try {
-    const existing = (await AsyncStorage.getItem(DEVICE_ID_STORAGE_KEY))?.trim();
-    if (existing) {
-      cachedDeviceId = existing;
-      return existing;
-    }
-    const generated = `mob_${Date.now().toString(16)}${Math.random().toString(16).slice(2, 10)}`;
-    await AsyncStorage.setItem(DEVICE_ID_STORAGE_KEY, generated);
-    cachedDeviceId = generated;
-    return generated;
-  } catch {
-    return "mob_fallback";
   }
 }
 
 export async function openAppNotificationSettings(): Promise<void> {
-  if (Platform.OS === "android" && bridge?.openNotificationSettings) {
+  if (isRelaySupported) {
     try {
-      await bridge.openNotificationSettings();
+      await requireBridge().openNotificationSettings();
       return;
     } catch {
       // Fallback below

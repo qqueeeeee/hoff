@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   classifyTextInput,
-  isOwnSender,
   isSafeHttpUrl,
   mergeHandoffItems,
-  parseNtfyLine,
+  parseFeedJson,
+  parsePairingUri,
 } from "../protocol.ts";
 
 test("isSafeHttpUrl allows http/https and rejects dangerous schemes", () => {
@@ -32,71 +33,68 @@ test("classifyTextInput routes youtube, url, and text accurately", () => {
   assert.equal(classifyTextInput("   \u0000  "), null);
 });
 
-test("parseNtfyLine sanitizes control chars and rejects unsafe inbound URLs", () => {
-  const validLine = JSON.stringify({
-    id: "m1",
-    time: 1000,
-    event: "message",
-    message: JSON.stringify({
-      type: "text_handoff",
-      payload: "code 4921\u0000",
-    }),
-  });
-  assert.deepEqual(parseNtfyLine(validLine), {
-    id: "m1",
-    kind: "text_handoff",
-    payload: "code 4921",
-    title: undefined,
-    timestampSec: 1000,
-    attachmentUrl: undefined,
-    attachmentName: undefined,
-    sender: undefined,
-  });
-
-  const ownLine = JSON.stringify({
-    id: "m1b",
-    time: 1000,
-    event: "message",
-    message: JSON.stringify({
-      type: "youtube_handoff",
-      payload: "https://youtu.be/dQw4w9WgXcQ",
-      sender: "mob_abc123",
-    }),
-  });
-  const parsedOwn = parseNtfyLine(ownLine);
-  assert.equal(parsedOwn?.sender, "mob_abc123");
-  assert.equal(isOwnSender(parsedOwn!, "mob_abc123"), true);
-  assert.equal(isOwnSender(parsedOwn!, "pc_xyz999"), false);
-
-  const xssLine = JSON.stringify({
-    id: "m2",
-    time: 1001,
-    event: "message",
-    message: JSON.stringify({
-      type: "url_handoff",
-      payload: "javascript:alert(1)",
-    }),
-  });
-  assert.equal(parseNtfyLine(xssLine), null);
-
-  const fileBeamLine = JSON.stringify({
-    id: "m3",
-    time: 1002,
-    event: "message",
-    title: "File Handoff · hoff.exe (8.4 MB)",
-    message: JSON.stringify({
-      type: "file_handoff",
-      payload: "http://192.168.1.5:51234/abc/hoff.exe",
-    }),
-  });
-  const parsedFile = parseNtfyLine(fileBeamLine);
-  assert.equal(parsedFile?.kind, "file_handoff");
-  assert.equal(parsedFile?.payload, "hoff.exe (8.4 MB)");
-  assert.equal(
-    parsedFile?.attachmentUrl,
-    "http://192.168.1.5:51234/abc/hoff.exe",
+test("parsePairingUri accepts the shared vector and rejects bad codes", () => {
+  const vectors = JSON.parse(
+    readFileSync(new URL("../../../protocol/vectors.json", import.meta.url), "utf8"),
   );
-  assert.equal(parsedFile?.attachmentName, "hoff.exe");
+  assert.deepEqual(parsePairingUri(vectors.pairing_uri), {
+    topic: "hoff_abcdefghijklmnopqrstuvwxyz",
+    deviceName: "Test PC",
+  });
+  assert.equal(parsePairingUri("https://ntfy.sh/hoff_dev_sandbox_99"), null);
+  assert.equal(parsePairingUri("hoff://pair?v=2&t=hoff_abcdefghijklmnopqrstuvwxyz&k=" + "A".repeat(43)), null);
+  assert.equal(parsePairingUri("hoff://pair?v=1&t=hoff_dev_sandbox_99&k=" + "A".repeat(43)), null);
+  assert.equal(parsePairingUri("hoff://pair?v=1&t=hoff_abcdefghijklmnopqrstuvwxyz&k=short"), null);
+});
+
+test("parseFeedJson keeps valid decrypted items and drops unsafe ones", () => {
+  const json = JSON.stringify([
+    { id: "a1", kind: "text_handoff", payload: "code 4921\u0000", timestampSec: 1000, fromSelf: false },
+    { id: "a2", kind: "url_handoff", payload: "javascript:alert(1)", timestampSec: 1001 },
+    { id: "a3", kind: "exec_cmd", payload: "calc.exe", timestampSec: 1002 },
+    {
+      id: "a4",
+      kind: "image_handoff",
+      payload: "shot.png (12 KB)",
+      timestampSec: 1003,
+      fromSelf: true,
+      fileName: "shot.png",
+      fileVia: "attachment",
+      attachmentUrl: "https://ntfy.sh/file/x.bin",
+      envelope: "{}",
+    },
+    { id: "a5", kind: "file_handoff", payload: "big.zip", timestampSec: 1004, fileVia: "lan", lanUrl: "file:///etc/passwd" },
+  ]);
+  const items = parseFeedJson(json);
+  assert.deepEqual(items.map((i) => i.id), ["a1", "a4", "a5"]);
+  assert.equal(items[0].payload, "code 4921");
+  assert.equal(items[1].fromSelf, true);
+  assert.equal(items[1].attachmentUrl, "https://ntfy.sh/file/x.bin");
+  assert.equal(items[2].lanUrl, undefined);
+  assert.deepEqual(parseFeedJson("not json"), []);
+});
+
+test("shared crypto vectors open with WebCrypto (reference for a future iOS/JS client)", async () => {
+  const v = JSON.parse(
+    readFileSync(new URL("../../../protocol/vectors.json", import.meta.url), "utf8"),
+  );
+  const b64u = (s: string) => Buffer.from(s, "base64url");
+  const key = await crypto.subtle.importKey("raw", b64u(v.key_b64u), "AES-GCM", false, ["decrypt"]);
+  const sealed = b64u(v.envelope.expected.slice("hoff1.".length));
+  const pt = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: sealed.subarray(0, 12), additionalData: Buffer.from(v.envelope.aad) },
+    key,
+    sealed.subarray(12),
+  );
+  assert.equal(Buffer.from(pt).toString("utf8"), v.envelope.json);
+
+  await assert.rejects(
+    crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: sealed.subarray(0, 12), additionalData: Buffer.from(v.must_reject.wrong_topic_aad) },
+      key,
+      sealed.subarray(12),
+    ),
+  );
 });
 
 test("mergeHandoffItems deduplicates by id and sorts newest first", () => {
