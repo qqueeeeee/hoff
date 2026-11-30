@@ -12,10 +12,10 @@ Git: monorepo initialised 2026-11-30 (old `mobile/.git` template repo moved to `
 ## 1. Current State & Active Builds
 
 - **Desktop binary**: Rebuilt release binary at `src-tauri\target\release\hoff.exe` (single-instance Windows daemon verified running as `PID 12844` at handoff time).
-- **Latest Android preview APK (EAS)**: Finished build `a6e84307-cf4f-4e18-8caf-8e1bef6f7016` (first hoff1/E2E build; EAS account `@qqueeeeee`, project ID `d155cc28-4161-44aa-8d0a-d869f54d4dfb`):
-  - APK: `https://expo.dev/artifacts/eas/wdwaXms2mmW_oihw9XbgcEX_dTRttc1AkWPSj32DQz4.apk`
-  - Dashboard/Logs: `https://expo.dev/accounts/qqueeeeee/projects/hoff/builds/a6e84307-cf4f-4e18-8caf-8e1bef6f7016`
-  - Inspect status/APK URL: `npx --yes eas-cli build:view a6e84307-cf4f-4e18-8caf-8e1bef6f7016 --json` (inside `mobile/`).
+- **Latest Android preview APK (EAS)**: Finished build `d4847a10-3620-4a4d-a11d-b15b40e5683b` (step 2: E2E + direct LAN; EAS account `@qqueeeeee`, project ID `d155cc28-4161-44aa-8d0a-d869f54d4dfb`):
+  - APK: `https://expo.dev/artifacts/eas/dRrRxAWPzIhw45t0gxOqvvv480mzeeipOwNaLzmdEsE.apk`
+  - Dashboard/Logs: `https://expo.dev/accounts/qqueeeeee/projects/hoff/builds/d4847a10-3620-4a4d-a11d-b15b40e5683b`
+  - Inspect status/APK URL: `npx --yes eas-cli build:view d4847a10-3620-4a4d-a11d-b15b40e5683b --json` (inside `mobile/`).
 - **Important user context / preferences**:
   - User runs `whkd` / `komorebi` and PowerToys, and uses Google Meet. Avoid hotkeys that conflict with `Ctrl+Shift+H` (Google Meet leave call), `Alt+H/J/K/L`, `Alt+Shift+...`, and `Alt+Space`.
   - User previously discussed potentially moving mobile background delivery from persistent SSE to Firebase Cloud Messaging (FCM) later, but explicitly chose to keep `ntfy.sh` for now (`"ok for now fix whatever bugs let's deal with the approach later"`).
@@ -31,14 +31,14 @@ Git: monorepo initialised 2026-11-30 (old `mobile/.git` template repo moved to `
 - `src-tauri/Cargo.toml`: `tauri = "2"` (`tray-icon`), `tauri-plugin-global-shortcut = "2"`, `arboard = "3"`, `image = "0.25"` (`png` only), `reqwest = "0.12"` (`json`, `rustls-tls`), `windows-sys = "0.61"`, `getrandom = "0.4"`, `tokio = "1"` (`time`), `url = "2"`. Release profile uses `lto = "thin"`, `codegen-units = 1`, `strip = true`, `panic = "abort"`.
 - `src-tauri/src/lib.rs`: Window setup (`WS_EX_TOOLWINDOW`), Windows single-instance mutex/IPC, system tray, global hotkeys, Win32 native `GetOpenFileNameW` file picker, `ShellExecuteW` (`open_external_url`), Tauri commands, persisted state files in `app_data_dir()`.
 - `src-tauri/src/clipboard.rs`: Clipboard sequence polling (`GetClipboardSequenceNumber`), YouTube URL extraction & classification, RGBA→PNG screenshot encoding, cloud `ntfy.sh` `POST`/`PUT`, HTTP/1.1 NDJSON inbound receiver (`spawn_ntfy_receiver`), sender deduplication, unit tests.
-- `src-tauri/src/file_beam.rs`: Ephemeral LAN HTTP server for files > 14 MB (`ntfy` limit bypass), bound to `0.0.0.0:0` with 128-bit CSPRNG token (`generate_token`), constant-time token comparison, header filename CRLF sanitization, 10-minute TTL, caps (`MAX_ACTIVE_BEAMS = 4`, `MAX_CONCURRENT_CLIENTS = 4`, `MAX_REQUESTS_PER_BEAM = 16`).
+- `src-tauri/src/lan.rs`: Direct LAN transport (PROTOCOL.md §5). Hand-rolled HTTP/1.1 server on `0.0.0.0:47812` (fallback: any port, max 8 connections, 16 KiB headers, Content-Length required), mDNS advert `hoff-<d>._hoff._tcp.local.` via `mdns-sd`, chunked AES-GCM stream encode/decode, sealed acks, blob table for large PC→phone files (30 min TTL, 16 GETs). Replaces the old unencrypted `file_beam.rs`.
 - `src-tauri/tauri.conf.json`: Two hidden-by-default windows (`main` and `dashboard`), strict CSP (`default-src 'self'; ...`).
 
 ### Mobile (`C:\Users\que\projects\hoff\mobile`)
 - `package.json`: Expo `~58.1.0`, React `19.3.0`, React Native `0.88.1` (New Architecture / Bridgeless active).
 - `app.json`: Bundle/package `com.hoff.mobile`, URL scheme `hoff`, `expo-notifications`, `expo-background-task`, `./plugins/withHoffSyncService`, `expo-build-properties` (`arm64-v8a` only, minify/shrink disabled).
 - `eas.json`: `preview` profile builds Android `.apk` (`distribution: "internal"`); `production` builds `.aab`.
-- `plugins/withHoffSyncService.js`: Expo Config Plugin that copies **`plugins/android/*.kt`** (real Kotlin files, no longer template strings) into the generated project, plus manifest permissions/service/receivers/activity and `MainApplication.kt` registration. Kotlin: `HoffCrypto` (hoff1 seal/open + shared sanitizers/classifier), `HoffPairing`, `HoffRelay` (all ntfy I/O), `HoffSyncService`, `HoffShareActivity`, `HoffSyncModule` (JS bridge), `HoffActionReceiver`, `HoffBootReceiver`, `HoffDeviceId`, `HoffSyncPackage`.
+- `plugins/withHoffSyncService.js`: Expo Config Plugin that copies **`plugins/android/*.kt`** (real Kotlin files, no longer template strings) into the generated project, plus manifest permissions/service/receivers/activity and `MainApplication.kt` registration. Kotlin: `HoffCrypto` (hoff1 seal/open + shared sanitizers/classifier), `HoffPairing`, `HoffLan` (NSD discovery, LAN streams, acks), `HoffRelay` (sends LAN-first with ntfy fallback, feed, downloads, local sent log), `HoffSyncService`, `HoffShareActivity`, `HoffSyncModule` (JS bridge), `HoffActionReceiver`, `HoffBootReceiver`, `HoffDeviceId`, `HoffSyncPackage`.
 - `src/protocol.ts`: Pure TS helpers: classification, sanitization, scheme guard, `parsePairingUri`, `parseFeedJson` (validates native feed output), `mergeHandoffItems`.
 - `src/relay.ts` (was `ntfy.ts`): thin wrappers over the native bridge — `pollFeed`, `sendTextOrLink`, `sendLocalFile`, `downloadAndOpen`, `decryptPreview`. **The pairing key never enters JS.**
 - `src/nativeSync.ts`: JS bridge for `NativeModules.HoffSyncBridge` (pairing, send/feed, service control, status, battery/notification settings). `isRelaySupported` is false on iOS.
@@ -65,7 +65,13 @@ Git: monorepo initialised 2026-11-30 (old `mobile/.git` template repo moved to `
 - **Attachments ≤ 14 MB**: `PUT` sealed bytes as `hoff.bin` with AAD `"hoff1:file:" + topic + ":" + id`;
   envelope rides in the `Message` header. Receivers download + decrypt (desktop → `Downloads\hoff\`,
   phone → `Downloads/hoff` via MediaStore, previews → app cache).
-- **> 14 MB** (desktop → phone): LAN beam as before, but its URL/token only travels inside the envelope.
+- **Direct LAN (step 2)**: phone finds the PC via mDNS (`hoff-<d>`, `d` = SHA-256 of topic, 8 bytes) and
+  pushes sealed envelopes (`POST /hoff1/msg`) and chunked encrypted streams (`POST /hoff1/file`, 1 MiB
+  AES-GCM chunks, final flag authenticated) over plain HTTP; the PC answers with a sealed ack, else the
+  phone falls back to ntfy. Texts only try the cached PC address (no discovery wait); files discover
+  inline. Phone → PC files: up to 2 GB on LAN, 14 MB via ntfy. PC → phone files > 14 MB: envelope with
+  `via:"lan"` + `GET /hoff1/blob/<id>` (encrypted stream, decrypted natively on "Save").
+  Android manifest sets `usesCleartextTraffic` (payloads are sealed) and `ACCESS_NETWORK_STATE`.
 - **Receiver rules**: drop anything that doesn't decrypt (closes the old clipboard-injection hole),
   echo (`from` == own id), replays (`ts` outside −24 h/+1 h), duplicate `id`s, unsafe URL schemes.
 - **Cross-language check**: `protocol/vectors.json` (regenerate with `node protocol/gen-vectors.mjs`) is
@@ -128,6 +134,7 @@ Set-Location "C:\Users\que\projects\hoff"
 npm run tauri build -- --no-bundle
 ```
 - Built executable: `C:\Users\que\projects\hoff\src-tauri\target\release\hoff.exe`
+- `cargo test`: 27 tests (crypto + LAN vectors from `protocol/vectors.json`, stream truncation/tamper, HTTP head parsing, inbound rules). Step 2 was also checked live with a Node "fake phone" against the running server (garbage/plaintext → 403, 2.5 MiB stream saved byte-exact, retry deduped, tampered stream → 400 with no leftovers) and an mDNS PTR query answering `hoff-<d>`.
 - **CRITICAL GOTCHA (MinGW)**: Do NOT add `tauri-plugin-dialog` (`rfd`) — it previously pulled/downgraded `tauri` in `Cargo.lock` and caused `STATUS_ENTRYPOINT_NOT_FOUND` on test executables under `x86_64-w64-mingw32`. File picking uses Win32 `GetOpenFileNameW` directly in `src-tauri/src/lib.rs`.
 - Minor non-blocking warning: `.rsrc merge failure: multiple non-default manifests` from MinGW `ld.exe` on `hoff` tests/builds.
 
@@ -147,14 +154,14 @@ npx --yes eas-cli build -p android --profile preview --non-interactive --no-wait
 ```
 - **CRITICAL GOTCHA (Android Release Crash)**: Keep `enableMinifyInReleaseBuilds: false` and `enableShrinkResourcesInReleaseBuilds: false` in `mobile/app.json`. Enabling R8/resource shrinking previously stripped `expo.modules.**` classes and `@drawable/notification_icon`, crashing the APK immediately on launch. `buildArchs: ["arm64-v8a"]` already keeps APK size small safely.
 - **`expo-notifications` Category IDs**: Do NOT use `:` or `-` in category identifiers (`HOFF_LINK`, `HOFF_TEXT`, `HOFF_FILE`).
-- **Node test warning**: `npm test` passes `6/6` tests cleanly; emits a harmless `MODULE_TYPELESS_PACKAGE_JSON` warning because `mobile/package.json` omits `"type": "module"` for Expo/Metro compatibility.
+- **Node test warning**: `npm test` passes `7/7` tests cleanly; emits a harmless `MODULE_TYPELESS_PACKAGE_JSON` warning because `mobile/package.json` omits `"type": "module"` for Expo/Metro compatibility.
 
 ---
 
 ## 6. Known Limitations & Next Opportunities
 
 1. **iOS parity**: Persistent zero-latency background notifications (`HoffSyncService`) and native Share Sheet (`HoffShareActivity`) are Android-only right now. Full iOS equivalents require Apple signing/Xcode + APNs push relay and a separate iOS Share Extension target.
-2. **Roadmap (agreed 2026-11-30)**: ✅ step 1 pairing + E2E on ntfy. Next: (2) direct LAN transport w/ mDNS + pinned TLS replacing `file_beam`, (3) own relay + FCM to drop the persistent foreground service, (4) one Rust core (UniFFI) replacing the Rust/Kotlin/TS triplication.
-3. **Remaining metadata leak**: ntfy still sees timing, sizes and IPs; LAN beam bytes (>14 MB) are not encrypted in transit (URL token is secret).
+2. **Roadmap (agreed 2026-11-30)**: ✅ step 1 pairing + E2E on ntfy. ✅ step 2 direct LAN (mDNS + sealed HTTP instead of pinned TLS: same key, no certs). Next: (3) own relay + FCM to drop the persistent foreground service (needs a Firebase project + a host), (4) one Rust core (UniFFI) replacing the Rust/Kotlin/TS triplication (needs NDK/cargo-ndk in EAS).
+3. **Remaining metadata leak**: ntfy still sees timing, sizes and IPs; on the LAN, others can see a hoff PC exists (mDNS) plus transfer timing/sizes. Windows Firewall must allow `hoff.exe` on private networks or LAN silently falls back to ntfy (and > 14 MB phone → PC fails).
 4. **iOS**: send/receive is dark until iOS gets a crypto implementation (WebCrypto vectors test in `mobile/src/__tests__` is the reference).
 5. **FCM Push Migration (deferred)**: When ready to remove Android's persistent `"hoff background sync"` ongoing foreground notification completely, replace `HoffSyncService`'s SSE socket with a tiny REST relay + Firebase Cloud Messaging (`google-services.json` + FCM push handler).
