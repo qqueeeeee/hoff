@@ -14,6 +14,13 @@ interface HandoffRecord {
   timestampMs: number;
   direction?: string;
   actionUrl?: string;
+  actionPath?: string;
+}
+
+interface PairingInfo {
+  uri: string;
+  qrSvg: string;
+  deviceName: string;
 }
 
 interface DashboardSnapshot {
@@ -24,7 +31,7 @@ interface DashboardSnapshot {
   autoCopyInbound: boolean;
   theme: string;
   clipboardShortcut: string;
-  ntfyTopic: string;
+  pairedDeviceName: string;
   history: HandoffRecord[];
 }
 
@@ -33,6 +40,7 @@ interface HandoffEventPayload {
   payload: string;
   tag?: string;
   actionUrl?: string;
+  actionPath?: string;
 }
 
 type WorkspaceView = "overview" | "actions" | "activity";
@@ -121,7 +129,8 @@ let youtubeEnabled = true;
 let receiveEnabled = true;
 let receiveConnected = false;
 let autoCopyInbound = true;
-let ntfyTopic = "hoff_dev_sandbox_99";
+let pairing: PairingInfo | null = null;
+let resetArmedTimer: number | undefined;
 let historyItems: HandoffRecord[] = [];
 let inOnboarding = false;
 let commandIndex = 0;
@@ -273,9 +282,11 @@ function renderHistoryRow(item: HandoffRecord): HTMLDivElement {
   const row = document.createElement("div");
   row.className =
     "w-full px-3.5 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-white/[0.04] transition-colors cursor-pointer";
-  row.title = item.actionUrl
-    ? "Click to copy · Open to launch in browser"
-    : "Click to copy";
+  row.title = item.actionPath
+    ? "Click to copy path · Show to reveal in Explorer"
+    : item.actionUrl
+      ? "Click to copy · Open to launch in browser"
+      : "Click to copy";
 
   const left = document.createElement("div");
   left.className = "min-w-0 flex items-center gap-2.5";
@@ -296,7 +307,18 @@ function renderHistoryRow(item: HandoffRecord): HTMLDivElement {
   const right = document.createElement("div");
   right.className = "flex items-center gap-2 shrink-0";
 
-  if (item.actionUrl) {
+  if (item.actionPath) {
+    const showBtn = document.createElement("button");
+    showBtn.type = "button";
+    showBtn.className =
+      "font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/[0.07] hover:bg-white/[0.14] text-[#edebe5] transition-colors cursor-pointer";
+    showBtn.textContent = "Show ↓";
+    showBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      void invoke("open_received_file", { path: item.actionPath });
+    });
+    right.appendChild(showBtn);
+  } else if (item.actionUrl) {
     const openBtn = document.createElement("button");
     openBtn.type = "button";
     openBtn.className =
@@ -321,7 +343,7 @@ function renderHistoryRow(item: HandoffRecord): HTMLDivElement {
   row.append(left, right);
 
   row.addEventListener("click", async () => {
-    const copyValue = item.actionUrl ?? item.payload;
+    const copyValue = item.actionPath ?? item.actionUrl ?? item.payload;
     try {
       await navigator.clipboard.writeText(copyValue);
       time.textContent = "Copied";
@@ -476,11 +498,52 @@ async function toggleYoutubeSync(): Promise<void> {
   await invoke("set_youtube_enabled", { enabled: youtubeEnabled });
 }
 
+function renderPairing(): void {
+  if (!pairing) return;
+  for (const id of ["pair-qr-onboarding", "pair-qr-actions"]) {
+    const el = document.getElementById(id);
+    // SVG markup is generated locally by the Rust `qrcode` crate, never from network input.
+    if (el) el.innerHTML = pairing.qrSvg;
+  }
+}
+
+async function loadPairing(): Promise<void> {
+  pairing = await invoke<PairingInfo>("get_pairing");
+  renderPairing();
+}
+
+async function resetPairing(button: HTMLElement): Promise<void> {
+  // Two-step confirm in place of a modal dialog: first click arms, second click (within 4s) resets.
+  if (!button.dataset.armed) {
+    button.dataset.armed = "1";
+    button.textContent = "Click again to reset";
+    window.clearTimeout(resetArmedTimer);
+    resetArmedTimer = window.setTimeout(() => {
+      delete button.dataset.armed;
+      button.textContent = "Reset pairing";
+    }, 4000);
+    return;
+  }
+  window.clearTimeout(resetArmedTimer);
+  delete button.dataset.armed;
+  try {
+    pairing = await invoke<PairingInfo>("reset_pairing");
+    renderPairing();
+    button.textContent = "New code · re-scan phone";
+  } catch {
+    button.textContent = "Reset failed";
+  }
+  window.setTimeout(() => {
+    button.textContent = "Reset pairing";
+  }, 2500);
+}
+
 async function copyTopicUrl(button?: HTMLElement | null): Promise<void> {
   try {
-    await navigator.clipboard.writeText(`https://ntfy.sh/${ntfyTopic}`);
+    if (!pairing) await loadPairing();
+    await navigator.clipboard.writeText(pairing?.uri ?? "");
     if (button) {
-      const prev = button.textContent ?? "Copy URL";
+      const prev = button.textContent ?? "Copy code";
       button.textContent = "Copied";
       window.setTimeout(() => {
         button.textContent = prev;
@@ -638,8 +701,8 @@ function getCommands(): CommandItem[] {
     },
     {
       id: "copy",
-      label: "Copy ntfy.sh topic URL",
-      hint: ntfyTopic,
+      label: "Copy phone pairing code",
+      hint: "Pair",
       run: () => copyTopicUrl(btnCopyTopic),
     },
     {
@@ -750,16 +813,27 @@ async function init(): Promise<void> {
   receiveConnected = snapshot.receiveConnected;
   autoCopyInbound = snapshot.autoCopyInbound;
   clipboardShortcut = snapshot.clipboardShortcut || "ctrl+alt+b";
-  ntfyTopic = snapshot.ntfyTopic;
   historyItems = snapshot.history;
   applyTheme(snapshot.theme);
   renderShortcuts();
   renderHistory();
 
-  if (overviewTopicEl) overviewTopicEl.textContent = `ntfy.sh/${ntfyTopic}`;
+  if (overviewTopicEl) overviewTopicEl.textContent = "end-to-end encrypted";
   if (actionsTopicUrlEl) {
-    actionsTopicUrlEl.textContent = `https://ntfy.sh/${ntfyTopic}`;
+    actionsTopicUrlEl.textContent = `${snapshot.pairedDeviceName} · end-to-end encrypted`;
   }
+  void loadPairing();
+
+  const btnShowQr = document.getElementById("btn-show-qr");
+  const pairPanel = document.getElementById("pair-panel");
+  btnShowQr?.addEventListener("click", () => {
+    const hidden = pairPanel?.classList.toggle("hidden");
+    btnShowQr.textContent = hidden ? "Show QR" : "Hide QR";
+  });
+  const btnResetPairing = document.getElementById("btn-reset-pairing");
+  btnResetPairing?.addEventListener("click", () => void resetPairing(btnResetPairing));
+  const btnCopyPairOnboarding = document.getElementById("btn-copy-pair-onboarding");
+  btnCopyPairOnboarding?.addEventListener("click", () => void copyTopicUrl(btnCopyPairOnboarding));
 
   switchStage(snapshot.firstRun);
 
@@ -957,6 +1031,7 @@ async function init(): Promise<void> {
       timestampMs: Date.now(),
       direction: event.payload.tag?.startsWith("IN") ? "inbound" : "outbound",
       actionUrl: event.payload.actionUrl,
+      actionPath: event.payload.actionPath,
     });
     historyItems = historyItems.slice(0, 16);
     renderHistory();

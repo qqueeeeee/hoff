@@ -1,0 +1,34 @@
+// Regenerates protocol/vectors.json with fixed inputs. Run: node protocol/gen-vectors.mjs
+import { webcrypto as crypto } from "node:crypto";
+import { writeFileSync } from "node:fs";
+
+const b64u = (b) => Buffer.from(b).toString("base64url");
+const key = Uint8Array.from({ length: 32 }, (_, i) => i);
+const topic = "hoff_abcdefghijklmnopqrstuvwxyz";
+const k = await crypto.subtle.importKey("raw", key, "AES-GCM", false, ["encrypt"]);
+async function seal(nonce, aad, pt) {
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce, additionalData: aad, tagLength: 128 }, k, pt));
+  const out = new Uint8Array(12 + ct.length); out.set(nonce); out.set(ct, 12); return out;
+}
+const enc = new TextEncoder();
+const json = '{"v":1,"id":"0123456789abcdef","from":"pc_00112233445566aa","ts":1796024271,"type":"url_handoff","payload":"https://example.com/ünï"}';
+const nonce1 = Uint8Array.from({ length: 12 }, (_, i) => 0xa0 + i);
+const env = "hoff1." + b64u(await seal(nonce1, enc.encode("hoff1:" + topic), enc.encode(json)));
+const fileBytes = Uint8Array.from({ length: 40 }, (_, i) => (i * 7) & 0xff);
+const nonce2 = Uint8Array.from({ length: 12 }, (_, i) => 0xb0 + i);
+const fileAad = "hoff1:file:" + topic + ":0123456789abcdef";
+const sealedFile = b64u(await seal(nonce2, enc.encode(fileAad), fileBytes));
+const out = {
+  note: "Fixed-nonce vectors for cross-language tests. Real code MUST use random nonces.",
+  key_b64u: b64u(key), topic,
+  pairing_uri: `hoff://pair?v=1&t=${topic}&k=${b64u(key)}&n=Test%20PC`,
+  envelope: { nonce_b64u: b64u(nonce1), aad: "hoff1:" + topic, json, expected: env },
+  file: { nonce_b64u: b64u(nonce2), aad: fileAad, plaintext_b64u: b64u(fileBytes), expected_b64u: sealedFile },
+  must_reject: {
+    wrong_topic_aad: "hoff1:hoff_zzzzzzzzzzzzzzzzzzzzzzzzzz",
+    tampered_envelope: env.slice(0, -2) + (env.endsWith("A") ? "BA" : "AA"),
+    plaintext: '{"type":"text_handoff","payload":"hi"}',
+  },
+};
+writeFileSync(new URL("./vectors.json", import.meta.url), JSON.stringify(out, null, 2) + "\n");
+console.log(out.envelope.expected);

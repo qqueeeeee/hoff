@@ -83,3 +83,9 @@ body {
 .animate-ring-halo {
   animation: hoff-pulse-ring 3.6s ease-in-out infinite;
 }
+
+.pair-qr svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}

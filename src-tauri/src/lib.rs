@@ -1,5 +1,7 @@
 mod clipboard;
+mod crypto;
 mod file_beam;
+mod pairing;
 
 use std::path::PathBuf;
 use std::sync::{atomic::Ordering, Arc};
@@ -14,12 +16,14 @@ use tauri::{
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
-use clipboard::{DaemonState, HandoffRecord, NTFY_TOPIC};
+use clipboard::{DaemonState, HandoffRecord};
+use pairing::Pairing;
 
 const WELCOMED_MARKER: &str = ".welcomed";
 const THEME_FILE: &str = "theme.txt";
 const SHORTCUT_FILE: &str = "shortcut.txt";
 const DEVICE_ID_FILE: &str = "device_id.txt";
+const PAIRING_FILE: &str = "pairing.json";
 const THEME_EVENT: &str = "hoff://theme";
 const FOCUS_COMPOSE_EVENT: &str = "hoff://focus-compose";
 const REFRESH_EVENT: &str = "hoff://refresh";
@@ -48,7 +52,7 @@ struct DashboardSnapshot {
     auto_copy_inbound: bool,
     theme: String,
     clipboard_shortcut: String,
-    ntfy_topic: &'static str,
+    paired_device_name: String,
     history: Vec<HandoffRecord>,
 }
 
@@ -199,6 +203,85 @@ fn open_external_url(url: String) -> Result<(), String> {
     Ok(())
 }
 
+fn device_name() -> String {
+    std::env::var("COMPUTERNAME")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "hoff desktop".to_string())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PairingInfo {
+    uri: String,
+    qr_svg: String,
+    device_name: String,
+}
+
+fn pairing_info(state: &DaemonState) -> PairingInfo {
+    let pairing = state.pairing();
+    let name = device_name();
+    PairingInfo {
+        uri: pairing.uri(&name),
+        qr_svg: pairing.qr_svg(&name),
+        device_name: name,
+    }
+}
+
+#[tauri::command]
+fn get_pairing(state: State<'_, Arc<DaemonState>>) -> PairingInfo {
+    pairing_info(&state)
+}
+
+/// Rotates topic + key. Every paired phone stops decrypting until it scans the new QR code.
+#[tauri::command]
+fn reset_pairing(app: AppHandle, state: State<'_, Arc<DaemonState>>) -> Result<PairingInfo, String> {
+    let next = Pairing::generate();
+    let path = app_data_file(&app, PAIRING_FILE).ok_or_else(|| "no app data dir".to_string())?;
+    next.save(&path).map_err(|err| format!("failed to save pairing: {err}"))?;
+    state.replace_pairing(next);
+    Ok(pairing_info(&state))
+}
+
+/// Opens a file that hoff itself saved into the downloads folder (never an arbitrary path).
+#[tauri::command]
+fn open_received_file(path: String, state: State<'_, Arc<DaemonState>>) -> Result<(), String> {
+    let root = std::fs::canonicalize(&state.downloads_dir).map_err(|_| "downloads folder missing".to_string())?;
+    let target = std::fs::canonicalize(&path).map_err(|_| "file no longer exists".to_string())?;
+    if !target.starts_with(&root) || !target.is_file() {
+        return Err("refusing to open a file outside the hoff downloads folder".to_string());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        // Reveal in Explorer with the file selected rather than executing it: received files are
+        // untrusted, and "open" on an .exe/.bat/.lnk would run it.
+        let shown = target.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+        let args = to_wide_null(&format!("/select,\"{shown}\""));
+        let exe = to_wide_null("explorer.exe");
+        let verb = to_wide_null("open");
+        let rc = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                exe.as_ptr(),
+                args.as_ptr(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        } as isize;
+        if rc <= 32 {
+            return Err("failed to open Explorer".to_string());
+        }
+    }
+
+    Ok(())
+}
+
 #[tauri::command]
 fn get_dashboard_state(app: AppHandle, state: State<'_, Arc<DaemonState>>) -> DashboardSnapshot {
     let history = state
@@ -220,7 +303,7 @@ fn get_dashboard_state(app: AppHandle, state: State<'_, Arc<DaemonState>>) -> Da
         auto_copy_inbound: state.auto_copy_inbound.load(Ordering::Relaxed),
         theme,
         clipboard_shortcut: read_saved_shortcut(&app),
-        ntfy_topic: NTFY_TOPIC,
+        paired_device_name: device_name(),
         history,
     }
 }
@@ -627,6 +710,9 @@ pub fn run() {
             send_file_handoff,
             pick_and_send_file,
             open_external_url,
+            open_received_file,
+            get_pairing,
+            reset_pairing,
             hide_dashboard,
             quit_daemon
         ])
@@ -666,7 +752,23 @@ pub fn run() {
             let initial_theme = read_saved_theme(&app_handle);
             let device_id = read_or_create_device_id(&app_handle);
 
-            let state = Arc::new(DaemonState::new(is_first_run, initial_theme, device_id));
+            let pairing = app_data_file(&app_handle, PAIRING_FILE)
+                .map(|path| Pairing::load_or_create(&path))
+                .unwrap_or_else(Pairing::generate);
+            let downloads_dir = app_handle
+                .path()
+                .download_dir()
+                .map(|dir| dir.join("hoff"))
+                .or_else(|_| app_handle.path().app_data_dir().map(|dir| dir.join("received")))
+                .unwrap_or_else(|_| std::env::temp_dir().join("hoff"));
+
+            let state = Arc::new(DaemonState::new(
+                is_first_run,
+                initial_theme,
+                device_id,
+                pairing,
+                downloads_dir,
+            ));
             state.youtube_enabled.store(read_saved_bool(&app_handle, "youtube.txt", true), Ordering::Relaxed);
             state.receive_enabled.store(read_saved_bool(&app_handle, "receive.txt", true), Ordering::Relaxed);
             state.auto_copy_inbound.store(read_saved_bool(&app_handle, "autocopy.txt", true), Ordering::Relaxed);

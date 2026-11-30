@@ -1,0 +1,23 @@
+{
+  "note": "Fixed-nonce vectors for cross-language tests. Real code MUST use random nonces.",
+  "key_b64u": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "topic": "hoff_abcdefghijklmnopqrstuvwxyz",
+  "pairing_uri": "hoff://pair?v=1&t=hoff_abcdefghijklmnopqrstuvwxyz&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Test%20PC",
+  "envelope": {
+    "nonce_b64u": "oKGio6Slpqeoqaqr",
+    "aad": "hoff1:hoff_abcdefghijklmnopqrstuvwxyz",
+    "json": "{\"v\":1,\"id\":\"0123456789abcdef\",\"from\":\"pc_00112233445566aa\",\"ts\":1796024271,\"type\":\"url_handoff\",\"payload\":\"https://example.com/ünï\"}",
+    "expected": "hoff1.oKGio6SlpqeoqaqrnToKD3_6Lp0LAaXpJUrx7EOYbCalj3sN_m1C4xmJWSO0BCiSjRhxTTzDNPg4S7HLdChyfFflLEggPylyhgT2ko6NslYGldbUxtXONK26tcqoKZGGsLP1JYYUUP7e_Cu2o6ZbynrC4Pr6-Txy7fyZWFdqToG7TfpRX6O7itc6n2IGrd68fGD9BG-JhvJJrRecDPL5BgZbhQ"
+  },
+  "file": {
+    "nonce_b64u": "sLGys7S1tre4ubq7",
+    "aad": "hoff1:file:hoff_abcdefghijklmnopqrstuvwxyz:0123456789abcdef",
+    "plaintext_b64u": "AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5qhqK-2vcTL0tng5-71_AMKEQ",
+    "expected_b64u": "sLGys7S1tre4ubq7mVJUvvDukW5_x9HvmQbqq_RLN1eZvRWU9mE0TJhJIM_lrM3Pn92sqU04nm5a84vRIr8o0bIfKCY"
+  },
+  "must_reject": {
+    "wrong_topic_aad": "hoff1:hoff_zzzzzzzzzzzzzzzzzzzzzzzzzz",
+    "tampered_envelope": "hoff1.oKGio6SlpqeoqaqrnToKD3_6Lp0LAaXpJUrx7EOYbCalj3sN_m1C4xmJWSO0BCiSjRhxTTzDNPg4S7HLdChyfFflLEggPylyhgT2ko6NslYGldbUxtXONK26tcqoKZGGsLP1JYYUUP7e_Cu2o6ZbynrC4Pr6-Txy7fyZWFdqToG7TfpRX6O7itc6n2IGrd68fGD9BG-JhvJJrRecDPL5BgZbAA",
+    "plaintext": "{\"type\":\"text_handoff\",\"payload\":\"hi\"}"
+  }
+}
