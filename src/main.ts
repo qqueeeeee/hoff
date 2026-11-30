@@ -25,7 +25,7 @@ let hideTimer: number | undefined;
 
 function formatDisplayPayload(payload: HandoffPayload): string {
   if (payload.type === "youtube_handoff" || payload.type === "url_handoff") {
-    return payload.payload.replace(/^https?:\/\/(www\.)?/i, "");
+    return payload.payload.replace(/^https?:\/\/(www\.)?/i, "").replace(/\/$/, "");
   }
   return payload.payload.replace(/\s+/g, " ").trim();
 }

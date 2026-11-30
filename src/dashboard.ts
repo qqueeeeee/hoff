@@ -154,7 +154,7 @@ function formatTime(tsMs: number): string {
 }
 
 function formatShortUrl(raw: string): string {
-  return raw.replace(/^https?://(www.)?/i, "").replace(//$/, "");
+  return raw.replace(/^https?:\/\/(www\.)?/i, "").replace(/\/$/, "");
 }
 
 function applyTheme(themeId: string): void {
