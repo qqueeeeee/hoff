@@ -186,7 +186,9 @@ object HoffCrypto {
         if (url.isNullOrEmpty() || !isSafeHttpUrl(url) || file.size > MAX_FILE_BYTES) null else clean to url
       }
       file.via == "lan" -> {
-        if (clean.kind != "file_handoff" || file.url == null || !isSafeHttpUrl(file.url)) null else clean to null
+        val url = file.url
+        val okKind = clean.kind == "file_handoff" || clean.kind == "image_handoff"
+        if (!okKind || url == null || !isSafeHttpUrl(url)) null else clean to null
       }
       else -> null
     }

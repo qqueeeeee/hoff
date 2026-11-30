@@ -18,12 +18,28 @@ const fileBytes = Uint8Array.from({ length: 40 }, (_, i) => (i * 7) & 0xff);
 const nonce2 = Uint8Array.from({ length: 12 }, (_, i) => 0xb0 + i);
 const fileAad = "hoff1:file:" + topic + ":0123456789abcdef";
 const sealedFile = b64u(await seal(nonce2, enc.encode(fileAad), fileBytes));
+// LAN (PROTOCOL.md §5): discovery id, one-chunk stream, ack.
+const sha = new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode("hoff1:disc:" + topic)));
+const disc = Buffer.from(sha.slice(0, 8)).toString("hex");
+const nonce3 = Uint8Array.from({ length: 12 }, (_, i) => 0xc0 + i);
+const chunkAad = "hoff1:chunk:" + topic + ":0123456789abcdef:0:1";
+const chunk = await seal(nonce3, enc.encode(chunkAad), fileBytes);
+const stream = new Uint8Array(4 + chunk.length);
+new DataView(stream.buffer).setUint32(0, chunk.length);
+stream.set(chunk, 4);
+const nonce4 = Uint8Array.from({ length: 12 }, (_, i) => 0xd0 + i);
+const ack = "hoff1." + b64u(await seal(nonce4, enc.encode("hoff1:ack:" + topic), enc.encode("0123456789abcdef")));
 const out = {
   note: "Fixed-nonce vectors for cross-language tests. Real code MUST use random nonces.",
   key_b64u: b64u(key), topic,
   pairing_uri: `hoff://pair?v=1&t=${topic}&k=${b64u(key)}&n=Test%20PC`,
   envelope: { nonce_b64u: b64u(nonce1), aad: "hoff1:" + topic, json, expected: env },
   file: { nonce_b64u: b64u(nonce2), aad: fileAad, plaintext_b64u: b64u(fileBytes), expected_b64u: sealedFile },
+  lan: {
+    discovery_id: disc,
+    stream: { id: "0123456789abcdef", nonce_b64u: b64u(nonce3), aad: chunkAad, plaintext_b64u: b64u(fileBytes), expected_b64u: b64u(stream) },
+    ack: { id: "0123456789abcdef", nonce_b64u: b64u(nonce4), aad: "hoff1:ack:" + topic, expected: ack },
+  },
   must_reject: {
     wrong_topic_aad: "hoff1:hoff_zzzzzzzzzzzzzzzzzzzzzzzzzz",
     tampered_envelope: env.slice(0, -2) + (env.endsWith("A") ? "BA" : "AA"),

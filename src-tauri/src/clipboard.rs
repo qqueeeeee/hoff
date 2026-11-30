@@ -14,7 +14,7 @@ use tauri::{AppHandle, Emitter};
 use url::Url;
 
 use crate::crypto::{self, Envelope, FileMeta};
-use crate::file_beam;
+use crate::lan;
 use crate::pairing::Pairing;
 
 pub const HANDOFF_EVENT: &str = "hoff://handoff";
@@ -24,7 +24,7 @@ const NTFY_FILE_LIMIT_BYTES: u64 = 14 * 1024 * 1024;
 const MAX_HISTORY: usize = 16;
 const MAX_SEEN_IDS: usize = 256;
 const MAX_INBOUND_PAYLOAD_CHARS: usize = 8192;
-const MAX_TEXT_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_TEXT_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -67,6 +67,10 @@ pub struct DaemonState {
     /// Bumped on re-pair so the receiver drops its stream and reconnects to the new topic.
     pub pairing_epoch: AtomicU64,
     pub downloads_dir: PathBuf,
+    /// Direct LAN transport (mDNS + HTTP server); see lan.rs.
+    pub lan: lan::LanHub,
+    /// Envelope ids already delivered, shared by the ntfy and LAN receivers.
+    seen: Mutex<(HashSet<String>, VecDeque<String>)>,
     suppressed_clipboard: Mutex<Option<String>>,
 }
 
@@ -106,8 +110,30 @@ impl DaemonState {
             pairing: RwLock::new(pairing),
             pairing_epoch: AtomicU64::new(0),
             downloads_dir,
+            lan: lan::LanHub::default(),
+            seen: Mutex::new((HashSet::new(), VecDeque::new())),
             suppressed_clipboard: Mutex::new(None),
         }
+    }
+
+    /// Records `id` as delivered. Returns false if it was already seen (drop the duplicate).
+    pub fn first_sighting(&self, id: &str) -> bool {
+        let Ok(mut guard) = self.seen.lock() else { return true };
+        let (set, order) = &mut *guard;
+        if !set.insert(id.to_string()) {
+            return false;
+        }
+        order.push_back(id.to_string());
+        if order.len() > MAX_SEEN_IDS {
+            if let Some(old) = order.pop_front() {
+                set.remove(&old);
+            }
+        }
+        true
+    }
+
+    pub fn is_seen(&self, id: &str) -> bool {
+        self.seen.lock().map(|g| g.0.contains(id)).unwrap_or(false)
     }
 
     pub fn pairing(&self) -> Pairing {
@@ -250,6 +276,22 @@ pub fn encode_rgba_to_png(width: usize, height: usize, bytes: &[u8]) -> Result<V
         )
         .map_err(|err| format!("PNG encode failed: {err}"))?;
     Ok(out)
+}
+
+pub fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.1} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.0} KB", (b / KB).max(1.0))
+    } else {
+        format!("{bytes} B")
+    }
 }
 
 pub fn emit_local_status(app: &AppHandle, message: &str) {
@@ -528,7 +570,7 @@ pub async fn send_file_handoff(
         .and_then(|n| n.to_str())
         .ok_or_else(|| "invalid file name".to_string())?
         .to_string();
-    let size_label = file_beam::format_bytes(file_size);
+    let size_label = format_bytes(file_size);
     let mime = guess_mime(&file_name);
     let kind = if mime.starts_with("image/") { "image_handoff" } else { "file_handoff" };
     let tag = if kind == "image_handoff" { "IMAGE" } else { "FILE" };
@@ -552,25 +594,28 @@ pub async fn send_file_handoff(
         return Ok(summary);
     }
 
-    // Files > 14 MB bypass ntfy's limit via an ephemeral LAN HTTP beam. The beam URL (and its secret
-    // token) only travels inside the encrypted envelope. Replaced by the direct LAN transport in step 2.
-    let (lan_url, name, _) = file_beam::serve_file_on_lan(path)?;
-    let summary = format!("{name} ({size_label} · Wi-Fi)");
-    let env = state.new_envelope(
-        "file_handoff",
-        summary.clone(),
+    // Files > 14 MB: offered as an encrypted stream on the LAN server (PROTOCOL.md §4 "LAN pull").
+    // The phone fetches it from the URL inside the sealed envelope and decrypts it chunk by chunk.
+    let mut env = state.new_envelope(
+        kind,
+        format!("{file_name} ({size_label} · Wi-Fi)"),
         Some(FileMeta {
-            name: name.clone(),
+            name: file_name.clone(),
             mime: mime.to_string(),
             size: file_size,
             via: "lan".to_string(),
-            url: Some(lan_url.clone()),
+            url: None,
         }),
     );
+    let lan_url = state.lan.offer_blob(&env.id, path, file_size, pairing.clone())?;
+    if let Some(file) = env.file.as_mut() {
+        file.url = Some(lan_url);
+    }
+    let summary = env.payload.clone();
     let sealed = crypto::seal_envelope(&pairing.key, &pairing.topic, &env);
     post_sealed(state, &pairing, sealed).await?;
 
-    record_and_emit(app, state, "file_handoff", "FILE", &summary, "outbound", Some(lan_url), None)?;
+    record_and_emit(app, state, kind, tag, &summary, "outbound", None, None)?;
     Ok(summary)
 }
 
@@ -671,6 +716,8 @@ struct Inbound {
     env: Envelope,
     /// ntfy-hosted sealed blob, present iff `env.file.via == "attachment"`.
     attachment_url: Option<String>,
+    /// Already decrypted to disk (LAN stream).
+    saved_path: Option<PathBuf>,
 }
 
 fn is_safe_http_url(raw: &str) -> bool {
@@ -679,7 +726,7 @@ fn is_safe_http_url(raw: &str) -> bool {
         .is_some_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
 }
 
-fn sanitize_text_limited(raw: &str, max_chars: usize) -> String {
+pub(crate) fn sanitize_text_limited(raw: &str, max_chars: usize) -> String {
     raw.chars()
         .filter(|&c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'))
         .take(max_chars)
@@ -715,33 +762,41 @@ fn extract_event_time(raw_line: &str) -> Option<u64> {
     serde_json::from_str::<NtfyEvent>(raw_line).ok().and_then(|e| e.time)
 }
 
-/// Decrypts and validates one ntfy NDJSON line (PROTOCOL.md §3). Anything unauthenticated, stale,
-/// echoed, or unsafe returns `None`.
+/// Receiver rules shared by every transport (PROTOCOL.md §3, rules 3, 5–7): drops echoes and stale
+/// envelopes, strips control characters, and checks inline payloads. Dedupe (rule 4) and the
+/// `file.via` ↔ transport match (rule 8) are the caller's job.
+pub(crate) fn check_envelope(mut env: Envelope, own_id: &str, now: u64) -> Option<Envelope> {
+    if env.from == own_id || !crypto::is_fresh(env.ts, now) {
+        return None;
+    }
+    env.payload = sanitize_inbound_text(&env.payload);
+    if let Some(file) = env.file.as_mut() {
+        file.name = sanitize_file_name(&file.name);
+    }
+    if env.file.is_none() {
+        if env.payload.is_empty() || matches!(env.kind.as_str(), "image_handoff" | "file_handoff") {
+            return None;
+        }
+        if matches!(env.kind.as_str(), "youtube_handoff" | "url_handoff") && !is_safe_http_url(&env.payload) {
+            return None;
+        }
+    }
+    Some(env)
+}
+
+/// Decrypts and validates one ntfy NDJSON line. Anything unauthenticated, stale, echoed, or unsafe
+/// returns `None`.
 fn parse_inbound_line(raw_line: &str, pairing: &Pairing, own_id: &str, now: u64) -> Option<Inbound> {
     let event: NtfyEvent = serde_json::from_str(raw_line).ok()?;
     if event.event.as_deref() != Some("message") {
         return None;
     }
-    let mut env = crypto::open_envelope(&pairing.key, &pairing.topic, event.message.as_deref()?)?;
-    if env.from == own_id || !crypto::is_fresh(env.ts, now) {
-        return None;
-    }
-
-    env.payload = sanitize_inbound_text(&env.payload);
-    if let Some(file) = env.file.as_mut() {
-        file.name = sanitize_file_name(&file.name);
-    }
+    let env = crypto::open_envelope(&pairing.key, &pairing.topic, event.message.as_deref()?)?;
+    let env = check_envelope(env, own_id, now)?;
 
     let mut attachment_url = None;
     match env.file.as_ref() {
-        None => {
-            if env.payload.is_empty() || matches!(env.kind.as_str(), "image_handoff" | "file_handoff") {
-                return None;
-            }
-            if matches!(env.kind.as_str(), "youtube_handoff" | "url_handoff") && !is_safe_http_url(&env.payload) {
-                return None;
-            }
-        }
+        None => {}
         Some(file) if file.via == "attachment" => {
             let url = event.attachment.and_then(|a| a.url)?;
             if !is_safe_http_url(&url) || file.size > NTFY_FILE_LIMIT_BYTES {
@@ -749,15 +804,11 @@ fn parse_inbound_line(raw_line: &str, pairing: &Pairing, own_id: &str, now: u64)
             }
             attachment_url = Some(url.trim().to_string());
         }
-        Some(file) if file.via == "lan" => {
-            if env.kind != "file_handoff" || !file.url.as_deref().is_some_and(is_safe_http_url) {
-                return None;
-            }
-        }
+        // "lan" is desktop -> phone only, so the PC never accepts it; "stream" is LAN-only.
         Some(_) => return None,
     }
 
-    Some(Inbound { env, attachment_url })
+    Some(Inbound { env, attachment_url, saved_path: None })
 }
 
 async fn download_and_open(
@@ -792,7 +843,7 @@ async fn download_and_open(
         .ok_or_else(|| "attachment failed to decrypt".to_string())
 }
 
-fn unique_download_path(dir: &Path, name: &str) -> PathBuf {
+pub(crate) fn unique_download_path(dir: &Path, name: &str) -> PathBuf {
     let candidate = dir.join(name);
     if !candidate.exists() {
         return candidate;
@@ -808,7 +859,7 @@ fn unique_download_path(dir: &Path, name: &str) -> PathBuf {
 }
 
 async fn deliver_inbound(app: AppHandle, state: Arc<DaemonState>, pairing: Pairing, inbound: Inbound) {
-    let Inbound { env, attachment_url } = inbound;
+    let Inbound { env, attachment_url, saved_path } = inbound;
     let tag = match env.kind.as_str() {
         "youtube_handoff" => "IN · YT",
         "url_handoff" => "IN · LINK",
@@ -823,6 +874,12 @@ async fn deliver_inbound(app: AppHandle, state: Arc<DaemonState>, pairing: Pairi
 
     match (env.kind.as_str(), env.file.as_ref(), attachment_url.as_deref()) {
         ("youtube_handoff" | "url_handoff", None, _) => action_url = Some(payload.clone()),
+        (_, Some(file), _) if saved_path.is_some() => {
+            if payload.is_empty() {
+                payload = file.name.clone();
+            }
+            action_path = saved_path.map(|p| p.to_string_lossy().into_owned());
+        }
         ("text_handoff", Some(_), Some(url)) => {
             match download_and_open(&state, &pairing, url, &env, MAX_TEXT_BYTES as u64).await {
                 Ok(bytes) => payload = sanitize_text_limited(&String::from_utf8_lossy(&bytes), MAX_TEXT_BYTES),
@@ -866,10 +923,6 @@ async fn deliver_inbound(app: AppHandle, state: Arc<DaemonState>, pairing: Pairi
                 }
             }
         }
-        (_, Some(file), None) => {
-            // via = "lan": the URL was validated in parse_inbound_line.
-            action_url = file.url.clone();
-        }
         _ => {}
     }
 
@@ -886,11 +939,20 @@ async fn deliver_inbound(app: AppHandle, state: Arc<DaemonState>, pairing: Pairi
     let _ = record_and_emit(&app, &state, &env.kind, tag, &payload, "inbound", action_url, action_path);
 }
 
+/// Delivers an envelope that arrived over the LAN (already decrypted, checked and deduped).
+pub(crate) async fn deliver_direct(
+    app: AppHandle,
+    state: Arc<DaemonState>,
+    env: Envelope,
+    saved_path: Option<PathBuf>,
+) {
+    let pairing = state.pairing();
+    deliver_inbound(app, state, pairing, Inbound { env, attachment_url: None, saved_path }).await;
+}
+
 /// Streams `ntfy.sh` JSON events in real time; every message must be a valid `hoff1` envelope.
 pub fn spawn_ntfy_receiver(app_handle: AppHandle, state: Arc<DaemonState>) {
     tauri::async_runtime::spawn(async move {
-        let mut seen_ids: HashSet<String> = HashSet::new();
-        let mut seen_order: VecDeque<String> = VecDeque::new();
         let mut last_event_time: Option<u64> = None;
         let mut backoff_secs = 2u64;
         let mut epoch = state.pairing_epoch.load(Ordering::SeqCst);
@@ -966,14 +1028,8 @@ pub fn spawn_ntfy_receiver(app_handle: AppHandle, state: Arc<DaemonState>) {
                                     else {
                                         continue;
                                     };
-                                    if !seen_ids.insert(inbound.env.id.clone()) {
+                                    if !state.first_sighting(&inbound.env.id) {
                                         continue;
-                                    }
-                                    seen_order.push_back(inbound.env.id.clone());
-                                    if seen_order.len() > MAX_SEEN_IDS {
-                                        if let Some(old) = seen_order.pop_front() {
-                                            seen_ids.remove(&old);
-                                        }
                                     }
                                     tauri::async_runtime::spawn(deliver_inbound(
                                         app_handle.clone(),
@@ -1286,5 +1342,40 @@ mod tests {
     fn guesses_common_mime_types() {
         assert_eq!(guess_mime("a.PNG"), "image/png");
         assert_eq!(guess_mime("a.tar.gz"), "application/octet-stream");
+    }
+
+    #[test]
+    fn formats_byte_sizes_cleanly() {
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(4096), "4 KB");
+        assert_eq!(format_bytes(32_410_627), "30.9 MB");
+    }
+
+    #[test]
+    fn rejects_lan_and_stream_envelopes_from_ntfy() {
+        let pairing = Pairing::generate();
+        for via in ["lan", "stream"] {
+            let env = Envelope {
+                v: 1,
+                id: crypto::random_id(),
+                from: "mob_x".to_string(),
+                ts: now_secs(),
+                kind: "file_handoff".to_string(),
+                payload: "x".to_string(),
+                file: Some(FileMeta {
+                    name: "a.bin".to_string(),
+                    mime: "application/octet-stream".to_string(),
+                    size: 1,
+                    via: via.to_string(),
+                    url: Some("http://192.168.1.2:47812/hoff1/blob/abc".to_string()),
+                }),
+            };
+            let line = serde_json::json!({
+                "event": "message",
+                "message": crypto::seal_envelope(&pairing.key, &pairing.topic, &env),
+            })
+            .to_string();
+            assert!(parse_inbound_line(&line, &pairing, "pc_self", now_secs()).is_none(), "{via}");
+        }
     }
 }

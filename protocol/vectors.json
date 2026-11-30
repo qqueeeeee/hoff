@@ -15,6 +15,22 @@
     "plaintext_b64u": "AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5qhqK-2vcTL0tng5-71_AMKEQ",
     "expected_b64u": "sLGys7S1tre4ubq7mVJUvvDukW5_x9HvmQbqq_RLN1eZvRWU9mE0TJhJIM_lrM3Pn92sqU04nm5a84vRIr8o0bIfKCY"
   },
+  "lan": {
+    "discovery_id": "73d2740249b65305",
+    "stream": {
+      "id": "0123456789abcdef",
+      "nonce_b64u": "wMHCw8TFxsfIycrL",
+      "aad": "hoff1:chunk:hoff_abcdefghijklmnopqrstuvwxyz:0123456789abcdef:0:1",
+      "plaintext_b64u": "AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5qhqK-2vcTL0tng5-71_AMKEQ",
+      "expected_b64u": "AAAARMDBwsPExcbHyMnKywBPKXJrW7xvoOa772b3ij88BJ26sHGFG4Js_bfztq1vXHF5Uo7YTxJJCHN0rVL6-e5CxN7hEUaN"
+    },
+    "ack": {
+      "id": "0123456789abcdef",
+      "nonce_b64u": "0NHS09TV1tfY2drb",
+      "aad": "hoff1:ack:hoff_abcdefghijklmnopqrstuvwxyz",
+      "expected": "hoff1.0NHS09TV1tfY2drbHJbUXVySx5ZgZkndlbLihzo9wOzUntdo4Mvvqg8OVD8"
+    }
+  },
   "must_reject": {
     "wrong_topic_aad": "hoff1:hoff_zzzzzzzzzzzzzzzzzzzzzzzzzz",
     "tampered_envelope": "hoff1.oKGio6SlpqeoqaqrnToKD3_6Lp0LAaXpJUrx7EOYbCalj3sN_m1C4xmJWSO0BCiSjRhxTTzDNPg4S7HLdChyfFflLEggPylyhgT2ko6NslYGldbUxtXONK26tcqoKZGGsLP1JYYUUP7e_Cu2o6ZbynrC4Pr6-Txy7fyZWFdqToG7TfpRX6O7itc6n2IGrd68fGD9BG-JhvJJrRecDPL5BgZbAA",

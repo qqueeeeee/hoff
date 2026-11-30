@@ -336,8 +336,9 @@ class HoffSyncService : Service() {
           postHandoffNotification(env.kind, body, body, null, null)
         file != null && file.via == "attachment" && attachmentUrl != null ->
           postHandoffNotification(env.kind, body.ifEmpty { file.name }, null, env, attachmentUrl)
-        file != null && file.via == "lan" ->
-          postHandoffNotification(env.kind, body.ifEmpty { file.name }, file.url, null, null)
+        file != null && file.via == "lan" && file.url != null ->
+          // Large PC file on the LAN: "Save" pulls and decrypts it (same Wi-Fi only).
+          postHandoffNotification(env.kind, body.ifEmpty { file.name }, null, env, file.url)
         else -> postHandoffNotification(env.kind, body, null, null, null)
       }
     } catch (_: Exception) {
@@ -354,12 +355,11 @@ class HoffSyncService : Service() {
     if (notifId != -1) mgr.cancel(notifId)
 
     Thread {
-      withWakeLock("hoff:download", 120000L) {
+      withWakeLock("hoff:download", 30L * 60L * 1000L) {
         try {
           val env = HoffCrypto.Envelope.fromJson(JSONObject(envJson)) ?: return@withWakeLock
           val file = env.file ?: return@withWakeLock
-          val bytes = HoffRelay.fetchAttachment(active, env, url, file.size)
-          val saved = HoffRelay.saveToDownloads(this, file.name, file.mime, bytes)
+          val saved = HoffRelay.saveFile(this, active, env, url)
           postSavedNotification(file.name, file.mime, saved)
         } catch (e: Exception) {
           postSimpleNotification("hoff download failed", e.message ?: "Could not save file")

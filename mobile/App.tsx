@@ -53,6 +53,7 @@ import {
   type MobileHandoffItem,
   decryptPreview,
   downloadAndOpen,
+  isDownloadable,
   isSafeHttpUrl,
   mergeHandoffItems,
   parsePairingUri,
@@ -175,7 +176,7 @@ function HoffMobileScreen() {
     for (const item of fetched) {
       if (
         item.kind !== "image_handoff" ||
-        !item.attachmentUrl ||
+        !item.attachmentUrl || // LAN images are large; decrypt them only on tap
         !item.envelope ||
         (item.fileSize ?? 0) > MAX_AUTO_PREVIEW_BYTES ||
         previewsRequested.current.has(item.id)
@@ -397,8 +398,8 @@ function HoffMobileScreen() {
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
       showPill("IMAGE", summary);
       await syncFeed(false);
-    } catch {
-      showPill("ERROR", "Image upload failed");
+    } catch (e) {
+      showPill("ERROR", e instanceof Error ? e.message : "Image upload failed");
     } finally {
       setSending(false);
     }
@@ -418,8 +419,8 @@ function HoffMobileScreen() {
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
       showPill("FILE", summary);
       await syncFeed(false);
-    } catch {
-      showPill("ERROR", "File upload failed (max 14 MB)");
+    } catch (e) {
+      showPill("ERROR", e instanceof Error ? e.message : "File upload failed");
     } finally {
       setSending(false);
     }
@@ -445,7 +446,7 @@ function HoffMobileScreen() {
         await Linking.openURL(item.payload);
         return;
       }
-      if (item.kind === "image_handoff" && item.attachmentUrl) {
+      if (item.kind === "image_handoff" && isDownloadable(item) && !item.lanUrl) {
         if (item.previewUri) {
           setLightboxItem(item);
           return;
@@ -460,12 +461,7 @@ function HoffMobileScreen() {
         return;
       }
       if (item.kind === "file_handoff" || item.kind === "image_handoff") {
-        if (item.lanUrl) {
-          // > 14 MB desktop file served on the LAN; only works on the same Wi-Fi.
-          await Linking.openURL(item.lanUrl);
-          return;
-        }
-        if (!item.attachmentUrl) {
+        if (!isDownloadable(item)) {
           showPill("FILE", item.payload);
           return;
         }

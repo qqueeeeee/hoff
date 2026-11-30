@@ -120,11 +120,13 @@ class HoffShareActivity : Activity() {
 
   private fun uploadStagedFiles(appCtx: Context, pairing: HoffPairing, files: List<StagedFile>) {
     var sentCount = 0
+    var lastError: String? = null
     for (item in files) {
       try {
         HoffRelay.sendFile(appCtx, pairing, item.file, item.displayName, item.mime)
         sentCount++
-      } catch (_: Exception) {
+      } catch (e: Exception) {
+        lastError = e.message
       } finally {
         item.file.delete()
       }
@@ -135,7 +137,7 @@ class HoffShareActivity : Activity() {
         if (files[0].mime.startsWith("image/")) "Image sent to PC via hoff" else "Sent ${files[0].displayName} via hoff"
       sentCount == files.size -> "Sent $sentCount items to PC via hoff"
       sentCount > 0 -> "Sent $sentCount of ${files.size} items via hoff"
-      else -> "Failed to send via hoff"
+      else -> lastError ?: "Failed to send via hoff"
     }
     showToast(appCtx, msg)
   }
@@ -145,7 +147,10 @@ class HoffShareActivity : Activity() {
   }
 
   companion object {
-    /** Copies a content:// URI into cacheDir (≤ 14 MB). Shared with HoffSyncModule. */
+    /** Files are staged in cache before sending; the LAN path takes up to this, ntfy up to 14 MB. */
+    const val MAX_STAGED_BYTES = 2L shl 30
+
+    /** Copies a content:// URI into cacheDir (≤ [MAX_STAGED_BYTES]). Shared with HoffSyncModule. */
     fun stageUriToCache(appCtx: Context, resolverCtx: Context, uri: Uri, fallbackMime: String): StagedFile? {
       val resolver = resolverCtx.contentResolver
       var displayName = queryDisplayName(resolverCtx, uri)
@@ -169,7 +174,7 @@ class HoffShareActivity : Activity() {
               val read = input.read(buffer)
               if (read <= 0) break
               total += read
-              if (total > HoffCrypto.MAX_FILE_BYTES) throw IllegalArgumentException("File too large (max 14 MB)")
+              if (total > MAX_STAGED_BYTES) throw IllegalArgumentException("File too large (max 2 GB)")
               output.write(buffer, 0, read)
             }
           }

@@ -10,14 +10,24 @@ import android.provider.MediaStore
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
+import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** All ntfy I/O for the phone: sealed sends, attachment download + decrypt, feed polling. */
+/**
+ * Sending and receiving for the phone. Sends go straight to the PC over the LAN when it is
+ * reachable (HoffLan) and fall back to ntfy otherwise; the feed comes from ntfy history merged with
+ * a local log of what this phone sent.
+ */
 object HoffRelay {
-  private const val USER_AGENT = "hoff-android/0.3.0"
+  private const val USER_AGENT = "hoff-android/0.4.0"
+  private const val SENT_LOG_FILE = "hoff_sent.json"
+  private const val MAX_SENT_LOG = 50
+  private val sentLogLock = Any()
 
   class RelayException(message: String) : IOException(message)
 
@@ -60,7 +70,10 @@ object HoffRelay {
     }
   }
 
-  /** Classifies, seals and sends text. Returns (kind, payload). Long text rides as a sealed attachment. */
+  /**
+   * Classifies, seals and sends text. Returns (kind, payload). Tries the LAN first; long text rides as
+   * a sealed stream (LAN) or attachment (ntfy).
+   */
   fun sendText(context: Context, pairing: HoffPairing, raw: String): Pair<String, String> {
     val text = HoffCrypto.sanitizeText(raw, HoffCrypto.MAX_TEXT_BYTES)
     if (text.isEmpty()) throw RelayException("Nothing to send")
@@ -72,33 +85,89 @@ object HoffRelay {
     val env = HoffCrypto.newEnvelope(from, kind, text)
     val sealed = HoffCrypto.sealEnvelope(pairing.key, pairing.topic, env)
     if (sealed.length <= HoffCrypto.MAX_INLINE_ENVELOPE_BYTES) {
-      postSealed(pairing, sealed)
+      if (!HoffLan.sendMessage(context, pairing, sealed, env.id)) postSealed(pairing, sealed)
+      recordSent(context, env)
+      return kind to text
+    }
+
+    val size = bytes.size.toLong()
+    val lanEnv = HoffCrypto.newEnvelope(from, "text_handoff", "", HoffCrypto.FileMeta("text.txt", "text/plain", size, "stream"))
+    if (HoffLan.sendStream(context, pairing, lanEnv, size) { ByteArrayInputStream(bytes) }) {
+      recordSent(context, lanEnv.copy(payload = text, file = null))
     } else {
       val longEnv = HoffCrypto.newEnvelope(
         from, "text_handoff", "",
-        HoffCrypto.FileMeta("text.txt", "text/plain", bytes.size.toLong(), "attachment")
+        HoffCrypto.FileMeta("text.txt", "text/plain", size, "attachment")
       )
       putAttachment(pairing, longEnv, bytes)
+      recordSent(context, longEnv.copy(payload = text, file = null))
     }
     return kind to text
   }
 
-  /** Seals and uploads a local file (≤ 14 MB). Returns the display summary. */
+  /**
+   * Sends a local file: directly over the LAN when the PC is reachable (any size up to
+   * [HoffLan.MAX_STREAM_FILE_BYTES]), otherwise as a sealed ntfy attachment (≤ 14 MB). Returns the
+   * display summary.
+   */
   fun sendFile(context: Context, pairing: HoffPairing, file: File, displayName: String, mime: String): String {
     val size = file.length()
-    if (size > HoffCrypto.MAX_FILE_BYTES) throw RelayException("File too large (max 14 MB)")
-    val bytes = file.readBytes()
     val name = HoffCrypto.sanitizeFileName(displayName)
-    val isImage = mime.startsWith("image/")
-    val summary = "$name (${HoffCrypto.formatSize(bytes.size.toLong())})"
-    val env = HoffCrypto.newEnvelope(
-      HoffDeviceId.resolve(context),
-      if (isImage) "image_handoff" else "file_handoff",
-      summary,
-      HoffCrypto.FileMeta(name, mime.ifEmpty { "application/octet-stream" }, bytes.size.toLong(), "attachment")
-    )
+    val cleanMime = mime.ifEmpty { "application/octet-stream" }
+    val kind = if (cleanMime.startsWith("image/")) "image_handoff" else "file_handoff"
+    val summary = "$name (${HoffCrypto.formatSize(size)})"
+    val from = HoffDeviceId.resolve(context)
+
+    val lanEnv = HoffCrypto.newEnvelope(from, kind, summary, HoffCrypto.FileMeta(name, cleanMime, size, "stream"))
+    if (HoffLan.sendStream(context, pairing, lanEnv, size) { FileInputStream(file) }) {
+      recordSent(context, lanEnv)
+      return "$summary · Wi-Fi"
+    }
+
+    if (size > HoffCrypto.MAX_FILE_BYTES) {
+      throw RelayException("PC not reachable on this Wi-Fi. Files over 14 MB need the same network as your PC.")
+    }
+    val bytes = file.readBytes()
+    val env = HoffCrypto.newEnvelope(from, kind, summary, HoffCrypto.FileMeta(name, cleanMime, size, "attachment"))
     putAttachment(pairing, env, bytes)
+    recordSent(context, env)
     return summary
+  }
+
+  // ---- local sent log (so LAN-only sends still show up in this phone's feed) ----
+
+  private fun recordSent(context: Context, env: HoffCrypto.Envelope) {
+    synchronized(sentLogLock) {
+      try {
+        val file = File(context.filesDir, SENT_LOG_FILE)
+        val old = if (file.exists()) JSONArray(file.readText(Charsets.UTF_8)) else JSONArray()
+        val next = JSONArray().put(env.toJson())
+        for (i in 0 until minOf(old.length(), MAX_SENT_LOG - 1)) next.put(old.get(i))
+        val tmp = File(context.filesDir, "$SENT_LOG_FILE.tmp")
+        tmp.writeText(next.toString(), Charsets.UTF_8)
+        if (!tmp.renameTo(file)) {
+          file.delete()
+          tmp.renameTo(file)
+        }
+      } catch (_: Exception) {
+      }
+    }
+  }
+
+  private fun loadSent(context: Context): List<HoffCrypto.Envelope> = synchronized(sentLogLock) {
+    try {
+      val file = File(context.filesDir, SENT_LOG_FILE)
+      if (!file.exists()) return emptyList()
+      val arr = JSONArray(file.readText(Charsets.UTF_8))
+      (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let { HoffCrypto.Envelope.fromJson(it) } }
+    } catch (_: Exception) {
+      emptyList()
+    }
+  }
+
+  /** Clears local history (on re-pair / unpair). */
+  fun clearSent(context: Context) {
+    synchronized(sentLogLock) { File(context.filesDir, SENT_LOG_FILE).delete() }
   }
 
   /** Downloads a sealed ntfy attachment and decrypts it with the envelope's file AAD. */
@@ -127,7 +196,11 @@ object HoffRelay {
   }
 
   /** Saves into the public Downloads/hoff folder and returns a content:// URI that can be opened. */
-  fun saveToDownloads(context: Context, name: String, mime: String, bytes: ByteArray): Uri {
+  fun saveToDownloads(context: Context, name: String, mime: String, bytes: ByteArray): Uri =
+    saveStreamToDownloads(context, name, mime) { it.write(bytes) }
+
+  /** Streams into Downloads/hoff; the partial entry is removed if [write] throws. */
+  fun saveStreamToDownloads(context: Context, name: String, mime: String, write: (OutputStream) -> Unit): Uri {
     val safeName = HoffCrypto.sanitizeFileName(name)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
       val resolver = context.contentResolver
@@ -139,7 +212,16 @@ object HoffRelay {
       }
       val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
         ?: throw RelayException("could not create download")
-      resolver.openOutputStream(uri)?.use { it.write(bytes) } ?: throw RelayException("could not write download")
+      try {
+        // Closing the buffered wrapper flushes it before IS_PENDING is cleared.
+        resolver.openOutputStream(uri)?.buffered(256 * 1024)?.use { write(it) } ?: throw RelayException("could not write download")
+      } catch (e: Exception) {
+        try {
+          resolver.delete(uri, null, null)
+        } catch (_: Exception) {
+        }
+        throw e
+      }
       values.clear()
       values.put(MediaStore.Downloads.IS_PENDING, 0)
       resolver.update(uri, values, null, null)
@@ -148,8 +230,36 @@ object HoffRelay {
     // Android 9 and older: app-specific external dir (no storage permission needed).
     val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "hoff").apply { mkdirs() }
     val target = File(dir, safeName)
-    target.writeBytes(bytes)
+    try {
+      target.outputStream().buffered(256 * 1024).use { write(it) }
+    } catch (e: Exception) {
+      target.delete()
+      throw e
+    }
     return Uri.fromFile(target)
+  }
+
+  /**
+   * Decrypts an item's file into [out], from ntfy (`via = "attachment"`, needs [attachmentUrl]) or
+   * from the PC's LAN server (`via = "lan"`).
+   */
+  fun fetchFileTo(pairing: HoffPairing, env: HoffCrypto.Envelope, attachmentUrl: String?, out: OutputStream) {
+    val file = env.file ?: throw RelayException("Item has no file")
+    when (file.via) {
+      "lan" -> HoffLan.fetchBlob(pairing, env, out)
+      "attachment" -> {
+        val url = attachmentUrl ?: throw RelayException("Nothing to download")
+        out.write(fetchAttachment(pairing, env, url, file.size))
+        out.flush()
+      }
+      else -> throw RelayException("This item was sent from this phone")
+    }
+  }
+
+  /** Decrypts an item's file into Downloads/hoff and returns its URI. */
+  fun saveFile(context: Context, pairing: HoffPairing, env: HoffCrypto.Envelope, attachmentUrl: String?): Uri {
+    val file = env.file ?: throw RelayException("Item has no file")
+    return saveStreamToDownloads(context, file.name, file.mime) { fetchFileTo(pairing, env, attachmentUrl, it) }
   }
 
   fun viewIntent(uri: Uri, mime: String): Intent = Intent(Intent.ACTION_VIEW).apply {
@@ -217,6 +327,25 @@ object HoffRelay {
         attachmentUrl?.takeIf { env.kind != "text_handoff" }?.let { put("attachmentUrl", it) }
         // Everything needed to re-open this item later via downloadAndOpen().
         put("envelope", env.toJson().toString())
+      })
+    }
+
+    // Items this phone sent directly over the LAN never touch ntfy; show them from the local log.
+    for (env in loadSent(context)) {
+      if (!seen.add(env.id)) continue
+      items.put(JSONObject().apply {
+        put("id", env.id)
+        put("kind", env.kind)
+        put("payload", env.payload)
+        put("timestampSec", env.ts)
+        put("sender", env.from)
+        put("fromSelf", true)
+        env.file?.let { f ->
+          put("fileName", f.name)
+          put("fileMime", f.mime)
+          put("fileSize", f.size)
+          put("fileVia", f.via)
+        }
       })
     }
     return items

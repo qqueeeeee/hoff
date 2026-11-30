@@ -1,6 +1,6 @@
 mod clipboard;
 mod crypto;
-mod file_beam;
+mod lan;
 mod pairing;
 
 use std::path::PathBuf;
@@ -53,6 +53,8 @@ struct DashboardSnapshot {
     theme: String,
     clipboard_shortcut: String,
     paired_device_name: String,
+    /// `ip:port` of the direct LAN server, if it is running.
+    lan_address: Option<String>,
     history: Vec<HandoffRecord>,
 }
 
@@ -241,6 +243,7 @@ fn reset_pairing(app: AppHandle, state: State<'_, Arc<DaemonState>>) -> Result<P
     let path = app_data_file(&app, PAIRING_FILE).ok_or_else(|| "no app data dir".to_string())?;
     next.save(&path).map_err(|err| format!("failed to save pairing: {err}"))?;
     state.replace_pairing(next);
+    lan::advertise(&state);
     Ok(pairing_info(&state))
 }
 
@@ -304,6 +307,7 @@ fn get_dashboard_state(app: AppHandle, state: State<'_, Arc<DaemonState>>) -> Da
         theme,
         clipboard_shortcut: read_saved_shortcut(&app),
         paired_device_name: device_name(),
+        lan_address: state.lan.address(),
         history,
     }
 }
@@ -806,6 +810,7 @@ pub fn run() {
             }
 
             clipboard::spawn_clipboard_monitor(app_handle.clone(), Arc::clone(&state));
+            lan::start(app_handle.clone(), Arc::clone(&state));
             clipboard::spawn_ntfy_receiver(app_handle, state);
             Ok(())
         })

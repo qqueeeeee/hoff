@@ -69,6 +69,7 @@ class HoffSyncModule(private val reactContext: ReactApplicationContext) :
       return
     }
     try {
+      if (HoffPairing.load(reactContext) != p) HoffRelay.clearSent(reactContext)
       HoffPairing.save(reactContext, p)
       if (isServiceRunning()) sendServiceIntent(HoffSyncService.ACTION_RELOAD_PAIRING)
       promise.resolve(Arguments.createMap().apply { putString("deviceName", p.deviceName) })
@@ -80,6 +81,7 @@ class HoffSyncModule(private val reactContext: ReactApplicationContext) :
   @ReactMethod
   fun unpair(promise: Promise) {
     HoffPairing.clear(reactContext)
+    HoffRelay.clearSent(reactContext)
     if (isServiceRunning()) sendServiceIntent(HoffSyncService.ACTION_RELOAD_PAIRING)
     promise.resolve(true)
   }
@@ -115,7 +117,10 @@ class HoffSyncModule(private val reactContext: ReactApplicationContext) :
     HoffRelay.fetchFeed(reactContext, requirePairing(), since).toString()
   }
 
-  /** Downloads + decrypts a feed item's attachment into Downloads/hoff and opens it. */
+  /**
+   * Downloads + decrypts a feed item's file (ntfy attachment, or the PC's LAN server for large files)
+   * into Downloads/hoff and opens it. [attachmentUrl] is ignored for LAN items.
+   */
   @ReactMethod
   fun downloadAndOpen(envelopeJson: String, attachmentUrl: String, promise: Promise) =
     async(promise, "DOWNLOAD_ERROR") {
@@ -123,8 +128,7 @@ class HoffSyncModule(private val reactContext: ReactApplicationContext) :
       val env = HoffCrypto.Envelope.fromJson(JSONObject(envelopeJson))
         ?: throw HoffRelay.RelayException("Invalid item")
       val file = env.file ?: throw HoffRelay.RelayException("Item has no file")
-      val bytes = HoffRelay.fetchAttachment(pairing, env, attachmentUrl, file.size)
-      val saved = HoffRelay.saveToDownloads(reactContext, file.name, file.mime, bytes)
+      val saved = HoffRelay.saveFile(reactContext, pairing, env, attachmentUrl.ifEmpty { null })
       try {
         reactContext.startActivity(HoffRelay.viewIntent(saved, file.mime))
       } catch (_: Exception) {
@@ -148,9 +152,15 @@ class HoffSyncModule(private val reactContext: ReactApplicationContext) :
       val ext = file.name.substringAfterLast('.', "bin").filter { it.isLetterOrDigit() }.take(8).ifEmpty { "bin" }
       val target = File(dir, "${env.id.filter { it.isLetterOrDigit() }}.$ext")
       if (!target.exists() || target.length() == 0L) {
-        val bytes = HoffRelay.fetchAttachment(pairing, env, attachmentUrl, file.size)
         val tmp = File(dir, "${target.name}.tmp")
-        tmp.writeBytes(bytes)
+        try {
+          tmp.outputStream().buffered(256 * 1024).use {
+            HoffRelay.fetchFileTo(pairing, env, attachmentUrl.ifEmpty { null }, it)
+          }
+        } catch (e: Exception) {
+          tmp.delete()
+          throw e
+        }
         if (!tmp.renameTo(target)) {
           tmp.delete()
           throw HoffRelay.RelayException("Could not cache preview")

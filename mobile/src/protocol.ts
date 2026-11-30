@@ -16,10 +16,11 @@ export interface MobileHandoffItem {
   fileName?: string;
   fileMime?: string;
   fileSize?: number;
-  fileVia?: "attachment" | "lan";
+  /** attachment = ntfy blob · lan = large PC file on its LAN server · stream = sent by this phone over LAN. */
+  fileVia?: "attachment" | "lan" | "stream";
   /** ntfy URL of the *encrypted* blob. Never render it directly; decrypt natively first. */
   attachmentUrl?: string;
-  /** LAN beam URL for > 14 MB desktop files (its secret token travels only inside the envelope). */
+  /** PC LAN server URL for > 14 MB desktop files; serves an encrypted stream, never open it directly. */
   lanUrl?: string;
   /** Envelope JSON handed back to native code to download + decrypt the attachment. */
   envelope?: string;
@@ -176,7 +177,10 @@ export function parseFeedJson(json: string): MobileHandoffItem[] {
       fileName: fileName ? sanitizeInboundText(fileName) : undefined,
       fileMime: str(e.fileMime),
       fileSize: typeof e.fileSize === "number" ? e.fileSize : undefined,
-      fileVia: e.fileVia === "attachment" || e.fileVia === "lan" ? e.fileVia : undefined,
+      fileVia:
+        e.fileVia === "attachment" || e.fileVia === "lan" || e.fileVia === "stream"
+          ? e.fileVia
+          : undefined,
       attachmentUrl: attachmentUrl && isSafeHttpUrl(attachmentUrl) ? attachmentUrl : undefined,
       lanUrl: lanUrl && isSafeHttpUrl(lanUrl) ? lanUrl : undefined,
       envelope: str(e.envelope),

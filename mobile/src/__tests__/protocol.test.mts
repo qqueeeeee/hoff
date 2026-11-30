@@ -97,6 +97,39 @@ test("shared crypto vectors open with WebCrypto (reference for a future iOS/JS c
   );
 });
 
+test("LAN vectors (discovery id, chunk stream, ack) work with WebCrypto", async () => {
+  const v = JSON.parse(
+    readFileSync(new URL("../../../protocol/vectors.json", import.meta.url), "utf8"),
+  );
+  const b64u = (s: string) => Buffer.from(s, "base64url");
+  const key = await crypto.subtle.importKey("raw", b64u(v.key_b64u), "AES-GCM", false, ["decrypt"]);
+  const open = async (sealed: Buffer, aad: string) =>
+    Buffer.from(
+      await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: sealed.subarray(0, 12), additionalData: Buffer.from(aad) },
+        key,
+        sealed.subarray(12),
+      ),
+    );
+
+  const digest = Buffer.from(
+    await crypto.subtle.digest("SHA-256", Buffer.from("hoff1:disc:" + v.topic)),
+  );
+  assert.equal(digest.subarray(0, 8).toString("hex"), v.lan.discovery_id);
+
+  // One-chunk stream: u32 BE length ‖ nonce ‖ ct ‖ tag, final flag = 1.
+  const stream = b64u(v.lan.stream.expected_b64u);
+  const len = stream.readUInt32BE(0);
+  assert.equal(stream.length, 4 + len);
+  const chunk = await open(stream.subarray(4), v.lan.stream.aad);
+  assert.deepEqual(chunk, b64u(v.lan.stream.plaintext_b64u));
+  // The same chunk must not open as a non-final chunk (truncation protection).
+  await assert.rejects(open(stream.subarray(4), v.lan.stream.aad.replace(/:1$/, ":0")));
+
+  const ack = await open(b64u(v.lan.ack.expected.slice("hoff1.".length)), v.lan.ack.aad);
+  assert.equal(ack.toString("utf8"), v.lan.ack.id);
+});
+
 test("mergeHandoffItems deduplicates by id and sorts newest first", () => {
   const merged = mergeHandoffItems(
     [

@@ -32,6 +32,8 @@ interface DashboardSnapshot {
   theme: string;
   clipboardShortcut: string;
   pairedDeviceName: string;
+  /** `ip:port` of the direct LAN server, or null if it couldn't start. */
+  lanAddress: string | null;
   history: HandoffRecord[];
 }
 
@@ -818,7 +820,8 @@ async function init(): Promise<void> {
   renderShortcuts();
   renderHistory();
 
-  if (overviewTopicEl) overviewTopicEl.textContent = "end-to-end encrypted";
+  const lanLabel = snapshot.lanAddress ? `Wi-Fi direct ${snapshot.lanAddress}` : "relay only";
+  if (overviewTopicEl) overviewTopicEl.textContent = `end-to-end encrypted · ${lanLabel}`;
   if (actionsTopicUrlEl) {
     actionsTopicUrlEl.textContent = `${snapshot.pairedDeviceName} · end-to-end encrypted`;
   }

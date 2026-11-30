@@ -31,9 +31,15 @@ module.exports = function withHoffSyncService(config) {
     ensurePermission(manifest, "android.permission.POST_NOTIFICATIONS");
     ensurePermission(manifest, "android.permission.WAKE_LOCK");
     ensurePermission(manifest, "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS");
+    // HoffLan only uses the direct LAN path on Wi-Fi/Ethernet.
+    ensurePermission(manifest, "android.permission.ACCESS_NETWORK_STATE");
 
     const app = manifest.application?.[0];
     if (app) {
+      // The direct LAN transport talks plain HTTP to the PC's private IP. Every payload is sealed with
+      // the pairing key (protocol/PROTOCOL.md §5), so TLS would add certificates without adding secrecy.
+      app.$ = app.$ || {};
+      app.$["android:usesCleartextTraffic"] = "true";
       app.service = (app.service || []).filter(
         (s) => s.$?.["android:name"] !== ".HoffSyncService",
       );

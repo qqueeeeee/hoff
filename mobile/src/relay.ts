@@ -39,18 +39,26 @@ export async function sendLocalFile(
   return requireBridge().sendFile(uri, fileName ?? null, mime ?? null);
 }
 
-/** Downloads + decrypts an item's attachment into Downloads/hoff and opens it. */
-export async function downloadAndOpen(item: MobileHandoffItem): Promise<string> {
-  if (!item.envelope || !item.attachmentUrl) {
-    throw new Error("Nothing to download");
-  }
-  return requireBridge().downloadAndOpen(item.envelope, item.attachmentUrl);
+/** True if the item's file can be fetched + decrypted (ntfy attachment or the PC's LAN server). */
+export function isDownloadable(item: MobileHandoffItem): boolean {
+  return Boolean(item.envelope && (item.attachmentUrl || item.lanUrl));
 }
 
-/** Decrypts an image attachment into app cache and returns a file:// URI for previews. */
+/**
+ * Downloads + decrypts an item's file into Downloads/hoff and opens it. LAN items (large PC files)
+ * are pulled straight from the PC and only work on the same Wi-Fi.
+ */
+export async function downloadAndOpen(item: MobileHandoffItem): Promise<string> {
+  if (!item.envelope || !isDownloadable(item)) {
+    throw new Error("Nothing to download");
+  }
+  return requireBridge().downloadAndOpen(item.envelope, item.attachmentUrl ?? "");
+}
+
+/** Decrypts an image into app cache and returns a file:// URI for previews. */
 export async function decryptPreview(item: MobileHandoffItem): Promise<string> {
-  if (!item.envelope || !item.attachmentUrl) {
+  if (!item.envelope || !isDownloadable(item)) {
     throw new Error("No preview available");
   }
-  return requireBridge().decryptToCache(item.envelope, item.attachmentUrl);
+  return requireBridge().decryptToCache(item.envelope, item.attachmentUrl ?? "");
 }
