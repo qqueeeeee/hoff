@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from "react";
 import { Animated, Platform, StyleSheet, Text, View } from "react-native";
-import { BlurView } from "expo-blur";
+import { Glass } from "./Glass";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { FONT, PALETTE } from "../theme";
 
@@ -66,7 +66,7 @@ export function DynamicPillToast({
         },
       ]}
     >
-      <BlurView intensity={45} tint="dark" style={styles.pill}>
+      <Glass intensity={45} style={styles.pill}>
         <View
           style={[
             styles.dot,
@@ -76,12 +76,12 @@ export function DynamicPillToast({
             },
           ]}
         />
-        <Text style={styles.tag}>[ {tag} ]</Text>
+        <Text style={styles.tag}>{tag.toLowerCase()}</Text>
         <View style={styles.divider} />
         <Text numberOfLines={1} style={styles.message}>
           {message}
         </Text>
-      </BlurView>
+      </Glass>
     </Animated.View>
   );
 }

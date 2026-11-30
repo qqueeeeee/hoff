@@ -8,12 +8,10 @@ import {
   Platform,
   Pressable,
   RefreshControl,
-  type StyleProp,
   StyleSheet,
   Text,
   TextInput,
   View,
-  type ViewStyle,
 } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import { useFonts } from "expo-font";
@@ -27,12 +25,12 @@ import * as Haptics from "expo-haptics";
 import * as ImagePicker from "expo-image-picker";
 import * as Notifications from "expo-notifications";
 import { LinearGradient } from "expo-linear-gradient";
-import { BlurView } from "expo-blur";
 import {
   SafeAreaProvider,
   useSafeAreaInsets,
 } from "react-native-safe-area-context";
 import { BigHandoffBanner } from "./src/components/BigHandoffBanner";
+import { Glass } from "./src/components/Glass";
 import { DynamicPillToast } from "./src/components/DynamicPillToast";
 import { OnboardingFlow } from "./src/components/OnboardingFlow";
 import { ImageLightbox } from "./src/components/ImageLightbox";
@@ -724,12 +722,10 @@ function HoffMobileScreen() {
           />
 
           {/* Floating Glass Composer Dock */}
-          <ComposerDock
-            style={[
-              styles.composerDock,
-              Platform.OS === "android" && styles.composerDockSolid,
-              { paddingBottom: Math.max(insets.bottom, 12) + 6 },
-            ]}
+          <Glass
+            intensity={45}
+            solid="#0c0c0b"
+            style={[styles.composerDock, { paddingBottom: Math.max(insets.bottom, 12) + 6 }]}
           >
             <View style={styles.inputRow}>
               <TextInput
@@ -777,7 +773,7 @@ function HoffMobileScreen() {
                 <Text style={styles.quickPillText}>File</Text>
               </Pressable>
             </View>
-          </ComposerDock>
+          </Glass>
         </KeyboardAvoidingView>
       )}
 
@@ -787,16 +783,6 @@ function HoffMobileScreen() {
         onClose={() => setLightboxItem(null)}
       />
     </View>
-  );
-}
-
-/** Glass on iOS; a solid dock on Android, where expo-blur renders see-through without blurring. */
-function ComposerDock({ style, children }: { style: StyleProp<ViewStyle>; children: React.ReactNode }) {
-  if (Platform.OS === "android") return <View style={style}>{children}</View>;
-  return (
-    <BlurView intensity={45} tint="dark" style={style}>
-      {children}
-    </BlurView>
   );
 }
 
@@ -922,9 +908,6 @@ const styles = StyleSheet.create({
     fontFamily: FONT.mono,
     fontSize: 11,
     color: PALETTE.inkSecondary,
-  },
-  composerDockSolid: {
-    backgroundColor: "#0c0c0b",
   },
   topicStripText: {
     fontFamily: FONT.mono,

@@ -8,7 +8,7 @@ import {
   Text,
   View,
 } from "react-native";
-import { BlurView } from "expo-blur";
+import { Glass } from "./Glass";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { MobileHandoffItem } from "../protocol";
 import { FONT, PALETTE } from "../theme";
@@ -110,7 +110,7 @@ export function BigHandoffBanner({
         },
       ]}
     >
-      <BlurView intensity={60} tint="dark" style={styles.card}>
+      <Glass intensity={60} style={styles.card}>
         <View style={styles.headerRow}>
           <View style={styles.headerLeft}>
             <View
@@ -119,8 +119,8 @@ export function BigHandoffBanner({
                 { backgroundColor: dotColor, shadowColor: dotColor },
               ]}
             />
-            <Text style={styles.kindTag}>[ {LABEL_BY_KIND[item.kind]} ]</Text>
-            <Text style={styles.sourceLabel}>Incoming handoff</Text>
+            <Text style={styles.kindTag}>{`↓ ${LABEL_BY_KIND[item.kind].toLowerCase()}`}</Text>
+            <Text style={styles.sourceLabel}>from your PC</Text>
           </View>
 
           <Pressable
@@ -180,7 +180,7 @@ export function BigHandoffBanner({
             </Pressable>
           ) : null}
         </View>
-      </BlurView>
+      </Glass>
     </Animated.View>
   );
 }
