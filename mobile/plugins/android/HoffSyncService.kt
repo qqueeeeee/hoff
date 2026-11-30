@@ -340,18 +340,23 @@ class HoffSyncService : Service() {
       }
       HoffRelay.recordLink(this, null)
 
+      var body = env.payload
+      val longText = env.kind == "text_handoff" && env.file != null && attachmentUrl != null
+      if (longText) {
+        // Long text: small (≤ 64 KB), fetch now so the feed and Copy have the real text.
+        body = HoffCrypto.sanitizeText(
+          String(HoffRelay.fetchAttachment(active, env, attachmentUrl!!, HoffCrypto.MAX_TEXT_BYTES.toLong()), Charsets.UTF_8),
+          HoffCrypto.MAX_TEXT_BYTES
+        )
+        if (body.isEmpty()) return@withWakeLock
+      }
+      HoffRelay.recordInbox(this, listOf(HoffRelay.feedItem(env, attachmentUrl, body, HoffDeviceId.resolve(this))))
+
       val uiActive = isUiCurrentlyActive()
       HoffLog.i("sync", "recv id=${env.id} kind=${env.kind} via=${env.file?.via ?: "-"} uiActive=$uiActive")
       if (uiActive) return@withWakeLock
 
-      var body = env.payload
-      if (env.kind == "text_handoff" && env.file != null && attachmentUrl != null) {
-        // Long text: small (≤ 64 KB), fetch now so Copy works straight from the notification.
-        body = HoffCrypto.sanitizeText(
-          String(HoffRelay.fetchAttachment(active, env, attachmentUrl, HoffCrypto.MAX_TEXT_BYTES.toLong()), Charsets.UTF_8),
-          HoffCrypto.MAX_TEXT_BYTES
-        )
-        if (body.isEmpty()) return@withWakeLock
+      if (longText) {
         postHandoffNotification(env.kind, body, null, null, null)
         return@withWakeLock
       }

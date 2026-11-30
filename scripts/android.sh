@@ -25,7 +25,8 @@ case "${1:-build}" in
     # Regenerates android/ from app.json + config plugins (copies plugins/android/*.kt).
     CI=1 npx expo prebuild -p android --no-install >/dev/null
     cd android
-    ./gradlew assembleRelease -PreactNativeArchitectures="$ABI" --console=plain -q
+    # No resident Gradle/Kotlin daemons afterwards: they held ~6 GB and starved the machine.
+    ./gradlew assembleRelease -PreactNativeArchitectures="$ABI" --no-daemon -Pkotlin.compiler.execution.strategy=in-process --console=plain -q
     ls -la "$APK"
     ;;
   install)

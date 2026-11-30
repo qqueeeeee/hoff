@@ -65,13 +65,22 @@ async function phone(action, extras = {}, timeoutMs = 60000) {
   throw new Error(`phone ${action}: no RESULT within ${timeoutMs} ms`);
 }
 const CR = String.fromCharCode(13);
-const phoneLog = () => adb("logcat", "-d", "-s", "hoff:I").split(CR).join("");
+/** hoff log lines, optionally only those at/after device time `since` ("MM-DD hh:mm:ss.mmm"). */
+const phoneLog = (since = null) =>
+  // One remote shell string so the space in the time survives quoting.
+  adb("shell", `logcat -d ${since ? `-T '${since}'` : ""} -s hoff:I`).split(CR).join("");
+const phoneLines = (since = null) => phoneLog(since).split(String.fromCharCode(10));
 
+/**
+ * Device-clock marker for waitPhoneLog. Line counts don't work as markers: the emulator's log ring
+ * buffer is noisy and drops old lines, so counts shrink.
+ */
+const phoneMark = () => adb("shell", "date '+%m-%d %H:%M:%S.000'").trim();
 
-async function waitPhoneLog(re, timeoutMs = 30000) {
+async function waitPhoneLog(re, timeoutMs = 30000, mark = null) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    const hit = phoneLog().split("\n").find((l) => re.test(l));
+    const hit = phoneLines(mark || null).find((l) => re.test(l));
     if (hit) return hit;
     await sleep(500);
   }
@@ -150,8 +159,9 @@ const lanPeer = () => ({ host: LAN_HOST, port: pcPort });
 async function phoneToPcText(viaLan) {
   await usePeer(viaLan ? lanPeer() : DEAD_PEER);
   const text = `e2e ${viaLan ? "lan" : "relay"} text ${randomBytes(4).toString("hex")} ✓ ünïcode`;
+  const mark = phoneMark();
   await phone("SEND_TEXT", { text });
-  const id = (await waitPhoneLog(new RegExp(`\\[send\\] text id=\\S+ kind=text_handoff via=${viaLan ? "lan" : "ntfy"}`))).match(/id=(\S+)/)[1];
+  const id = (await waitPhoneLog(new RegExp(`\\[send\\] text id=\\S+ kind=text_handoff via=${viaLan ? "lan" : "ntfy"}`), 30000, mark)).match(/id=(\S+)/)[1];
   await waitPcHistory((h) => h.direction === "inbound" && h.payload === text);
   return `id=${id}`;
 }
@@ -171,7 +181,7 @@ async function phoneToPcFile(viaLan, size) {
 async function feedWith(id, tries = 10) {
   let feed = "";
   for (let i = 0; i < tries; i++) {
-    feed = await phone("FEED", { since: "10m" });
+    feed = await phone("FEED");
     if (feed.includes(id)) return feed;
     await sleep(1000);
   }
@@ -181,12 +191,12 @@ async function feedWith(id, tries = 10) {
 async function pcToPhoneText(kind) {
   const text =
     kind === "url" ? `https://example.com/e2e/${randomBytes(4).toString("hex")}` : `e2e pc text ${randomBytes(4).toString("hex")}`;
-  const mark = phoneLog().length;
+  const mark = phoneMark();
   await pc("POST", "/debug/send-text", text);
-  const line = await waitPhoneLog(new RegExp(`recv id=\\S+ kind=${kind === "url" ? "url_handoff" : "text_handoff"}`), 30000);
+  const line = await waitPhoneLog(new RegExp(`recv id=\\S+ kind=${kind === "url" ? "url_handoff" : "text_handoff"}`), 30000, mark);
   const id = line.match(/id=(\S+)/)[1];
   await feedWith(id);
-  return `id=${id} (log offset ${mark})`;
+  return `id=${id}`;
 }
 
 async function pcToPhoneFile(size) {
@@ -195,11 +205,12 @@ async function pcToPhoneFile(size) {
   const local = path.join(WORK, name);
   const data = randomBytes(size);
   writeFileSync(local, data);
+  const mark = phoneMark();
   await pc("POST", "/debug/send-file", local);
-  const line = await waitPhoneLog(new RegExp(`recv id=\\S+ kind=file_handoff via=${size > 14_000_000 ? "lan" : "attachment"}`), 90000);
+  const line = await waitPhoneLog(new RegExp(`recv id=\\S+ kind=file_handoff via=${size > 14_000_000 ? "lan" : "attachment"}`), 90000, mark);
   const id = line.match(/id=(\S+)/)[1];
   await feedWith(id);
-  const saved = await phone("SAVE", { id, since: "10m" }, 240000);
+  const saved = await phone("SAVE", { id }, 240000);
   const m = saved.match(/size=(\d+) sha256=([0-9a-f]+)/);
   if (!m || Number(m[1]) !== size || m[2] !== sha256(data)) throw new Error(`phone saved wrong bytes: ${saved}`);
   return saved.replace(/uri=\S+ /, "");
@@ -211,8 +222,9 @@ async function wifiOffFallsBack() {
   try {
     await sleep(4000);
     const text = `e2e cellular ${randomBytes(4).toString("hex")}`;
+    const mark = phoneMark();
     await phone("SEND_TEXT", { text });
-    await waitPhoneLog(/\[lan\] skip: not on Wi-Fi/);
+    await waitPhoneLog(/\[lan\] skip: not on Wi-Fi/, 30000, mark);
     await waitPcHistory((h) => h.direction === "inbound" && h.payload === text);
   } finally {
     adb("shell", "svc wifi enable");
@@ -223,12 +235,56 @@ async function wifiOffFallsBack() {
 
 async function linkCheck() {
   // PAIR already sent a hello; the PC must record the phone and answer with its own hello.
-  await waitPhoneLog(/\[sync\] hello from PC/, 30000);
+  await waitPhoneLog(/\[sync\] hello from PC/, 30000, 0);
   const status = await phone("STATUS");
   if (!/link=\S+@[1-9]/.test(status)) throw new Error(`phone has no link: ${status}`);
   const snap = readFileSync(PC_LOG, "utf8");
   if (!/hello from mob_/.test(snap)) throw new Error("desktop never logged the phone's hello");
   return status.match(/link=\S+/)[0];
+}
+
+const longText = (label) =>
+  `e2e long ${label} ${randomBytes(4).toString("hex")}\n` + "lorem ipsum dolor sit amet ".repeat(220);
+
+async function phoneToPcLongText(viaLan) {
+  await usePeer(viaLan ? lanPeer() : DEAD_PEER);
+  const text = longText(viaLan ? "lan" : "relay");
+  await phone("SEND_TEXT", { text }, 90000);
+  await waitPcHistory((h) => h.direction === "inbound" && h.payload === text.trim(), 45000);
+  return `${text.length} chars`;
+}
+
+async function pcToPhoneLongText() {
+  const text = longText("pc");
+  const mark = phoneMark();
+  await pc("POST", "/debug/send-text", text);
+  const line = await waitPhoneLog(/recv id=\S+ kind=text_handoff via=attachment/, 45000, mark);
+  const id = line.match(/id=(\S+)/)[1];
+  await waitPhoneLog(/notified kind=text_handoff/, 20000, mark);
+  const feed = await feedWith(id);
+  const item = feed.split(";").find((i) => i.startsWith(id));
+  if (!item || !item.endsWith(`,${text.trim().length}`)) throw new Error(`long text not resolved in feed: ${item}`);
+  return `id=${id}`;
+}
+
+async function shareSheetText() {
+  await usePeer(lanPeer());
+  const text = `e2e shared ${randomBytes(4).toString("hex")}`;
+  adb(
+    "shell",
+    `am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT ${shQuote(text)} -n ${PKG}/.HoffShareActivity`,
+  );
+  await waitPcHistory((h) => h.direction === "inbound" && h.payload === text, 30000);
+  return "share sheet -> PC";
+}
+
+async function survivesUiKill() {
+  const pid = adb("shell", `pidof ${PKG}`).trim();
+  if (pid) adb("shell", `run-as ${PKG} kill ${pid} 2>/dev/null || am kill ${PKG}`);
+  await sleep(1500);
+  const syncPid = adb("shell", `pidof ${PKG}:sync`).trim();
+  if (!syncPid) throw new Error("background listener died with the UI");
+  return pcToPhoneText("text");
 }
 
 const TESTS = [
@@ -242,12 +298,19 @@ const TESTS = [
   ["phone->pc file 20MB (lan)", () => phoneToPcFile(true, 20 * 1024 * 1024)],
   ["pc->phone file 300KB (relay)", () => pcToPhoneFile(300 * 1024)],
   ["pc->phone file 20MB (lan pull)", () => pcToPhoneFile(20 * 1024 * 1024)],
+  ["phone->pc long text (lan)", () => phoneToPcLongText(true)],
+  ["phone->pc long text (relay)", () => phoneToPcLongText(false)],
+  ["pc->phone long text", () => pcToPhoneLongText()],
+  ["share sheet text", () => shareSheetText()],
   ["wifi off -> relay", () => wifiOffFallsBack()],
+  ["pc->phone after reconnect", () => pcToPhoneText("text")],
+  ["listener survives UI kill", () => survivesUiKill()],
 ];
 
 async function main() {
   log(`adb: ${adb("devices").trim().split("\n").slice(1).join(", ") || "no devices"}`);
   rmSync(WORK, { recursive: true, force: true });
+  adb("logcat", "-G", "16M");
   adb("logcat", "-c");
   await startPc();
   log(`desktop e2e instance up on port ${pcPort}`);

@@ -39,34 +39,57 @@ object HoffRelay {
       setRequestProperty("User-Agent", USER_AGENT)
     }
 
+  /**
+   * Runs one relay request, retrying while ntfy rate-limits us (429). ntfy.sh limits per IP, and the
+   * phone and PC usually share one home IP, so short bursts can trip it.
+   */
+  private fun <T> withRateLimitRetry(what: String, request: () -> Pair<Int, T>): T {
+    val delaysMs = longArrayOf(1500, 4000, 8000)
+    var attempt = 0
+    while (true) {
+      val (code, value) = request()
+      if (code in 200..299) return value
+      if (code == 429 && attempt < delaysMs.size) {
+        HoffLog.w("relay", "$what rate-limited (429), retry in ${delaysMs[attempt]}ms")
+        Thread.sleep(delaysMs[attempt++])
+        continue
+      }
+      throw RelayException(if (code == 429) "The relay is busy right now. Try again in a minute." else "$what returned $code")
+    }
+  }
+
   private fun postSealed(pairing: HoffPairing, sealed: String) {
     val body = sealed.toByteArray(Charsets.UTF_8)
-    val conn = open(pairing.endpoint, "POST", 10000, 15000)
-    try {
-      conn.doOutput = true
-      conn.setFixedLengthStreamingMode(body.size)
-      // No X-Click / X-Title / Title headers: those would leak plaintext to the relay.
-      conn.setRequestProperty("Content-Type", "text/plain")
-      conn.outputStream.use { it.write(body) }
-      if (conn.responseCode !in 200..299) throw RelayException("relay returned ${conn.responseCode}")
-    } finally {
-      conn.disconnect()
+    withRateLimitRetry("relay") {
+      val conn = open(pairing.endpoint, "POST", 10000, 15000)
+      try {
+        conn.doOutput = true
+        conn.setFixedLengthStreamingMode(body.size)
+        // No X-Click / X-Title / Title headers: those would leak plaintext to the relay.
+        conn.setRequestProperty("Content-Type", "text/plain")
+        conn.outputStream.use { it.write(body) }
+        conn.responseCode to Unit
+      } finally {
+        conn.disconnect()
+      }
     }
   }
 
   private fun putAttachment(pairing: HoffPairing, env: HoffCrypto.Envelope, bytes: ByteArray) {
     val sealed = HoffCrypto.seal(pairing.key, HoffCrypto.fileAad(pairing.topic, env.id), bytes)
     val message = HoffCrypto.sealEnvelope(pairing.key, pairing.topic, env)
-    val conn = open(pairing.endpoint, "PUT", 15000, 90000)
-    try {
-      conn.doOutput = true
-      conn.setFixedLengthStreamingMode(sealed.size)
-      conn.setRequestProperty("Filename", "hoff.bin")
-      conn.setRequestProperty("Message", message)
-      conn.outputStream.use { it.write(sealed) }
-      if (conn.responseCode !in 200..299) throw RelayException("upload returned ${conn.responseCode}")
-    } finally {
-      conn.disconnect()
+    withRateLimitRetry("upload") {
+      val conn = open(pairing.endpoint, "PUT", 15000, 90000)
+      try {
+        conn.doOutput = true
+        conn.setFixedLengthStreamingMode(sealed.size)
+        conn.setRequestProperty("Filename", "hoff.bin")
+        conn.setRequestProperty("Message", message)
+        conn.outputStream.use { it.write(sealed) }
+        conn.responseCode to Unit
+      } finally {
+        conn.disconnect()
+      }
     }
   }
 
@@ -229,6 +252,70 @@ object HoffRelay {
   fun clearSent(context: Context) {
     synchronized(sentLogLock) { File(context.filesDir, SENT_LOG_FILE).delete() }
     File(context.filesDir, LINK_FILE).delete()
+    synchronized(inboxLock) { File(context.filesDir, INBOX_FILE).delete() }
+  }
+
+  // ---- local inbox: everything the background listener received (the feed reads this) ----
+
+  private const val INBOX_FILE = "hoff_inbox.json"
+  private const val MAX_INBOX = 100
+  private val inboxLock = Any()
+
+  /** Feed item JSON for a received envelope (shape documented in mobile/src/protocol.ts). */
+  fun feedItem(env: HoffCrypto.Envelope, attachmentUrl: String?, payload: String, ownId: String): JSONObject =
+    JSONObject().apply {
+      put("id", env.id)
+      put("kind", env.kind)
+      put("payload", payload)
+      put("timestampSec", env.ts)
+      put("sender", env.from)
+      put("fromSelf", env.from == ownId)
+      env.file?.takeIf { env.kind != "text_handoff" }?.let { f ->
+        put("fileName", f.name)
+        put("fileMime", f.mime)
+        put("fileSize", f.size)
+        put("fileVia", f.via)
+        f.url?.let { put("lanUrl", it) }
+      }
+      attachmentUrl?.takeIf { env.kind != "text_handoff" }?.let { put("attachmentUrl", it) }
+      // Everything needed to re-open this item later via downloadAndOpen().
+      put("envelope", env.toJson().toString())
+    }
+
+  /** Adds received items to the inbox (newest first, deduped by id, capped). */
+  fun recordInbox(context: Context, items: List<JSONObject>) {
+    if (items.isEmpty()) return
+    synchronized(inboxLock) {
+      try {
+        val file = File(context.filesDir, INBOX_FILE)
+        val old = if (file.exists()) JSONArray(file.readText(Charsets.UTF_8)) else JSONArray()
+        val merged = LinkedHashMap<String, JSONObject>()
+        for (item in items + (0 until old.length()).mapNotNull { old.optJSONObject(it) }) {
+          merged.putIfAbsent(item.optString("id"), item)
+        }
+        val next = JSONArray()
+        merged.values.sortedByDescending { it.optLong("timestampSec") }.take(MAX_INBOX).forEach { next.put(it) }
+        val tmp = File(context.filesDir, "$INBOX_FILE.tmp")
+        tmp.writeText(next.toString(), Charsets.UTF_8)
+        if (!tmp.renameTo(file)) {
+          file.delete()
+          tmp.renameTo(file)
+        }
+      } catch (e: Exception) {
+        HoffLog.w("inbox", "write failed", e)
+      }
+    }
+  }
+
+  private fun loadInbox(context: Context): List<JSONObject> = synchronized(inboxLock) {
+    try {
+      val file = File(context.filesDir, INBOX_FILE)
+      if (!file.exists()) return emptyList()
+      val arr = JSONArray(file.readText(Charsets.UTF_8))
+      (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+    } catch (_: Exception) {
+      emptyList()
+    }
   }
 
   /** Downloads a sealed ntfy attachment and decrypts it with the envelope's file AAD. */
@@ -343,55 +430,26 @@ object HoffRelay {
     null
   }
 
-  /** Polls recent history for the in-app feed. Long text attachments are resolved inline. */
+  /**
+   * The in-app feed: the local inbox (filled by the background listener) plus this phone's sent log.
+   * `since = "local"` never touches the network; the UI polls that. Any other value (e.g. "12h")
+   * first backfills the inbox from ntfy history, for things that arrived while the listener was down;
+   * a failed backfill (offline, rate-limited) still returns the local feed.
+   */
   fun fetchFeed(context: Context, pairing: HoffPairing, since: String): JSONArray {
-    val ownId = HoffDeviceId.resolve(context)
-    val conn = open("${pairing.endpoint}/json?poll=1&since=${Uri.encode(since)}", "GET", 10000, 20000)
-    val text = try {
-      if (conn.responseCode !in 200..299) throw RelayException("feed returned ${conn.responseCode}")
-      conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-    } finally {
-      conn.disconnect()
+    if (since != "local") {
+      try {
+        recordInbox(context, pollRemote(context, pairing, since))
+      } catch (e: Exception) {
+        HoffLog.w("feed", "backfill failed", e)
+      }
     }
-
     val items = JSONArray()
     val seen = HashSet<String>()
-    for (line in text.lineSequence()) {
-      if (line.isBlank()) continue
-      val (env, attachmentUrl, _) = parseEvent(pairing, line) ?: continue
-      if (env.kind == "hello" || !seen.add(env.id)) continue
-      var payload = env.payload
-      if (env.kind == "text_handoff" && env.file != null && attachmentUrl != null) {
-        payload = try {
-          HoffCrypto.sanitizeText(
-            String(fetchAttachment(pairing, env, attachmentUrl, HoffCrypto.MAX_TEXT_BYTES.toLong()), Charsets.UTF_8),
-            HoffCrypto.MAX_TEXT_BYTES
-          )
-        } catch (_: Exception) {
-          continue
-        }
-      }
-      items.put(JSONObject().apply {
-        put("id", env.id)
-        put("kind", env.kind)
-        put("payload", payload)
-        put("timestampSec", env.ts)
-        put("sender", env.from)
-        put("fromSelf", env.from == ownId)
-        env.file?.takeIf { env.kind != "text_handoff" }?.let { f ->
-          put("fileName", f.name)
-          put("fileMime", f.mime)
-          put("fileSize", f.size)
-          put("fileVia", f.via)
-          f.url?.let { put("lanUrl", it) }
-        }
-        attachmentUrl?.takeIf { env.kind != "text_handoff" }?.let { put("attachmentUrl", it) }
-        // Everything needed to re-open this item later via downloadAndOpen().
-        put("envelope", env.toJson().toString())
-      })
+    for (item in loadInbox(context)) {
+      if (seen.add(item.optString("id"))) items.put(item)
     }
-
-    // Items this phone sent directly over the LAN never touch ntfy; show them from the local log.
+    // Items this phone sent (LAN sends never touch ntfy).
     for (env in loadSent(context)) {
       if (!seen.add(env.id)) continue
       items.put(JSONObject().apply {
@@ -410,5 +468,38 @@ object HoffRelay {
       })
     }
     return items
+  }
+
+  /** One poll of ntfy history -> feed items for messages from the PC. Long texts are resolved inline. */
+  private fun pollRemote(context: Context, pairing: HoffPairing, since: String): List<JSONObject> {
+    val ownId = HoffDeviceId.resolve(context)
+    val text = withRateLimitRetry("feed") {
+      val conn = open("${pairing.endpoint}/json?poll=1&since=${Uri.encode(since)}", "GET", 10000, 20000)
+      try {
+        val code = conn.responseCode
+        code to (if (code in 200..299) conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() } else "")
+      } finally {
+        conn.disconnect()
+      }
+    }
+    val out = ArrayList<JSONObject>()
+    for (line in text.lineSequence()) {
+      if (line.isBlank()) continue
+      val (env, attachmentUrl, _) = parseEvent(pairing, line) ?: continue
+      if (env.kind == "hello" || env.from == ownId) continue
+      var payload = env.payload
+      if (env.kind == "text_handoff" && env.file != null && attachmentUrl != null) {
+        payload = try {
+          HoffCrypto.sanitizeText(
+            String(fetchAttachment(pairing, env, attachmentUrl, HoffCrypto.MAX_TEXT_BYTES.toLong()), Charsets.UTF_8),
+            HoffCrypto.MAX_TEXT_BYTES
+          )
+        } catch (_: Exception) {
+          continue
+        }
+      }
+      out.add(feedItem(env, attachmentUrl, payload, ownId))
+    }
+    return out
   }
 }

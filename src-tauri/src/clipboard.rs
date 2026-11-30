@@ -380,21 +380,46 @@ fn record_and_emit(
     .map_err(|err| format!("failed to emit handoff event: {err}"))
 }
 
+/// Retry delays while ntfy.sh rate-limits us (429). It limits per IP, and the phone and PC usually
+/// share one home IP, so short bursts can trip it.
+const RATE_LIMIT_BACKOFF: [Duration; 3] =
+    [Duration::from_millis(1500), Duration::from_secs(4), Duration::from_secs(8)];
+
+/// Sends one relay request built by `build`, retrying on 429.
+async fn send_with_retry(
+    what: &str,
+    build: impl Fn() -> reqwest::RequestBuilder,
+) -> Result<(), String> {
+    for attempt in 0..=RATE_LIMIT_BACKOFF.len() {
+        let response = build().send().await.map_err(|err| format!("ntfy {what} failed: {err}"))?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(());
+        }
+        if status.as_u16() == 429 {
+            if let Some(delay) = RATE_LIMIT_BACKOFF.get(attempt) {
+                hlog!("ntfy {what} rate-limited (429), retry in {} ms", delay.as_millis());
+                tokio::time::sleep(*delay).await;
+                continue;
+            }
+            return Err("the relay is busy right now; try again in a minute".to_string());
+        }
+        return Err(format!("ntfy {what} returned status: {status}"));
+    }
+    unreachable!("loop returns on the last attempt")
+}
+
 async fn post_sealed(state: &DaemonState, pairing: &Pairing, sealed_envelope: String) -> Result<(), String> {
     // No X-Click / X-Title / Title headers: those would leak plaintext to the relay.
-    let response = state
-        .http_client
-        .post(pairing.endpoint())
-        .timeout(Duration::from_secs(10))
-        .header("Content-Type", "text/plain")
-        .body(sealed_envelope)
-        .send()
-        .await
-        .map_err(|err| format!("ntfy POST failed: {err}"))?;
-    if !response.status().is_success() {
-        return Err(format!("ntfy POST returned status: {}", response.status()));
-    }
-    Ok(())
+    send_with_retry("POST", || {
+        state
+            .http_client
+            .post(pairing.endpoint())
+            .timeout(Duration::from_secs(10))
+            .header("Content-Type", "text/plain")
+            .body(sealed_envelope.clone())
+    })
+    .await
 }
 
 /// Uploads `bytes` sealed with the file AAD; the envelope (with `file.via = "attachment"`) rides in `Message`.
@@ -406,20 +431,16 @@ async fn put_sealed_attachment(
 ) -> Result<(), String> {
     let sealed = crypto::seal(&pairing.key, &crypto::file_aad(&pairing.topic, &env.id), bytes);
     let message = crypto::seal_envelope(&pairing.key, &pairing.topic, env);
-    let response = state
-        .http_client
-        .put(pairing.endpoint())
-        .timeout(Duration::from_secs(90))
-        .header("Filename", "hoff.bin")
-        .header("Message", message)
-        .body(sealed)
-        .send()
-        .await
-        .map_err(|err| format!("ntfy upload failed: {err}"))?;
-    if !response.status().is_success() {
-        return Err(format!("ntfy upload returned status: {}", response.status()));
-    }
-    Ok(())
+    send_with_retry("upload", || {
+        state
+            .http_client
+            .put(pairing.endpoint())
+            .timeout(Duration::from_secs(90))
+            .header("Filename", "hoff.bin")
+            .header("Message", message.clone())
+            .body(sealed.clone())
+    })
+    .await
 }
 
 fn attachment_meta(name: &str, mime: &str, size: u64) -> Option<FileMeta> {

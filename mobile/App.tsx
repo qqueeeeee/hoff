@@ -202,10 +202,9 @@ function HoffMobileScreen() {
       }
       if (manual) setRefreshing(true);
       try {
-        const sinceParam =
-          manual || lastPollSecRef.current === null
-            ? "12h"
-            : String(Math.max(0, lastPollSecRef.current - 2));
+        // Routine polls read the local inbox the background listener keeps ("local", no network);
+        // only the first load and pull-to-refresh backfill from the relay, which rate-limits per IP.
+        const sinceParam = manual || lastPollSecRef.current === null ? "12h" : "local";
         const fetched = await pollFeed(sinceParam);
         let newestInbound: MobileHandoffItem | undefined;
 

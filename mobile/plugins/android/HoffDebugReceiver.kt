@@ -98,7 +98,7 @@ class HoffDebugReceiver : BroadcastReceiver() {
       }
     }
     "FEED" -> {
-      val items = HoffRelay.fetchFeed(ctx, pairing(ctx), intent.getStringExtra("since") ?: "1h")
+      val items = HoffRelay.fetchFeed(ctx, pairing(ctx), intent.getStringExtra("since") ?: "local")
       val summary = (0 until items.length()).joinToString(";") { i ->
         val o = items.getJSONObject(i)
         listOf(
@@ -111,7 +111,7 @@ class HoffDebugReceiver : BroadcastReceiver() {
     "SAVE" -> {
       val id = intent.getStringExtra("id").orEmpty()
       val p = pairing(ctx)
-      val items = HoffRelay.fetchFeed(ctx, p, intent.getStringExtra("since") ?: "1h")
+      val items = HoffRelay.fetchFeed(ctx, p, intent.getStringExtra("since") ?: "local")
       val item = (0 until items.length()).map { items.getJSONObject(it) }.firstOrNull { it.optString("id") == id }
         ?: throw HoffRelay.RelayException("id not in feed")
       val env = HoffCrypto.Envelope.fromJson(JSONObject(item.getString("envelope")))
