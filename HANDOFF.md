@@ -1,8 +1,9 @@
 # hoff — Engineering & Agent Handoff
 
-Last updated: `2026-11-30`  
+Last updated: `2026-12-01`  
 Workspace: `C:\Users\que\projects\hoff`  
-Relay: `ntfy.sh`, per-pairing random topic, **end-to-end encrypted** (`hoff1` protocol, see `protocol/PROTOCOL.md`).
+Relay: any ntfy server — `ntfy.sh` by default, or the user's own (`server/`); per-pairing random topic,
+**end-to-end encrypted** (`hoff1` protocol, see `protocol/PROTOCOL.md`). Wi-Fi direct is opt-in.
 Git: monorepo initialised 2026-11-30 (old `mobile/.git` template repo moved to `..\hoff-mobile-git-backup`).
 
 `hoff` is a cross-device handoff daemon & mobile companion for sharing YouTube links, URLs, text notes, clipboard screenshots/images, and files between a Windows desktop (Tauri v2 + Rust) and mobile (Expo / React Native).
@@ -11,8 +12,8 @@ Git: monorepo initialised 2026-11-30 (old `mobile/.git` template repo moved to `
 
 ## 1. Current State & Active Builds
 
-- **Desktop binary**: Rebuilt release binary at `src-tauri\target\release\hoff.exe` (single-instance Windows daemon verified running as `PID 12844` at handoff time).
-- **Latest Android preview APK (EAS)**: Finished build `d4847a10-3620-4a4d-a11d-b15b40e5683b` (step 2: E2E + direct LAN; EAS account `@qqueeeeee`, project ID `d155cc28-4161-44aa-8d0a-d869f54d4dfb`):
+- **Desktop binary**: Rebuilt release binary at `src-tauri\target\release\hoff.exe` (2026-12-01, commit `4ebeefa`; not running at handoff time).
+- **Latest Android preview APK (EAS)** — stale, predates the factory fixes (`since=now` 400, 429 retries); queue a new one: finished build `d4847a10-3620-4a4d-a11d-b15b40e5683b` (step 2: E2E + direct LAN; EAS account `@qqueeeeee`, project ID `d155cc28-4161-44aa-8d0a-d869f54d4dfb`):
   - APK: `https://expo.dev/artifacts/eas/dRrRxAWPzIhw45t0gxOqvvv480mzeeipOwNaLzmdEsE.apk`
   - Dashboard/Logs: `https://expo.dev/accounts/qqueeeeee/projects/hoff/builds/d4847a10-3620-4a4d-a11d-b15b40e5683b`
   - Inspect status/APK URL: `npx --yes eas-cli build:view d4847a10-3620-4a4d-a11d-b15b40e5683b --json` (inside `mobile/`).
@@ -59,17 +60,25 @@ Git: monorepo initialised 2026-11-30 (old `mobile/.git` template repo moved to `
   (`app_data_dir()/pairing.json`) and shows `hoff://pair?v=1&t=…&k=…&n=…` as a QR code (onboarding step
   "Pair Your Phone" and Actions → Phone Pairing; "Reset pairing" rotates both). Phone scans it
   (`expo-camera`), pastes it, or opens the `hoff://` deep link; stored natively in `filesDir/hoff_pairing.json`.
+  Own relay: the URI adds `&s=<server>&a=<token>` (Actions → Relay server; `set_relay_server` probes the server
+  first, keeps topic + key, and the phone must re-scan). Token goes out as `Authorization: Bearer` only to that server.
 - **Envelope**: every ntfy message body is `"hoff1." + b64url(nonce ‖ AES-256-GCM(json))` with
   AAD `"hoff1:" + topic`. JSON = `{v, id, from, ts, type, payload, file?}`. No plaintext headers
   (`X-Click`/`Title` removed). Envelopes > 3800 bytes (long text) go as attachments.
-- **Attachments ≤ 14 MB**: `PUT` sealed bytes as `hoff.bin` with AAD `"hoff1:file:" + topic + ":" + id`;
-  envelope rides in the `Message` header. Receivers download + decrypt (desktop → `Downloads\hoff\`,
-  phone → `Downloads/hoff` via MediaStore, previews → app cache).
-- **Direct LAN (step 2)**: phone finds the PC via mDNS (`hoff-<d>`, `d` = SHA-256 of topic, 8 bytes) and
+- **Attachments (2026-12-01)**: `PUT` the chunked encrypted stream (same format as LAN, §5.3) as `hoff.bin`;
+  envelope rides in the `Message` header. Size = whatever the relay allows (read from `GET /v1/account`
+  `limits.attachment_file_size`; **ntfy.sh anonymous = 2 MB**, the old code assumed 14 MB, which is why big files
+  failed for the user). Both sides check the limit before uploading (a refused upload otherwise blocks forever on
+  Android) and say "too big for your relay server (limit X)". Receivers keep only `/file/<name>` from the
+  announced URL and fetch it from their own server. Desktop encrypts to / downloads into a temp file, phone
+  streams; nothing holds a whole file in memory. Saved to `Downloads\hoff\` / `Downloads/hoff`.
+- **Direct LAN (step 2, "Wi-Fi direct", off by default since 2026-12-01)**: separate switch on each device
+  (desktop `lan.txt` → `LanHub.enabled`, phone `filesDir/hoff_settings.json`). Off = PC doesn't listen or advertise
+  (test profiles still bind for `/debug`, but refuse non-debug requests). Phone finds the PC via mDNS (`hoff-<d>`, `d` = SHA-256 of topic, 8 bytes) and
   pushes sealed envelopes (`POST /hoff1/msg`) and chunked encrypted streams (`POST /hoff1/file`, 1 MiB
   AES-GCM chunks, final flag authenticated) over plain HTTP; the PC answers with a sealed ack, else the
   phone falls back to ntfy. Texts only try the cached PC address (no discovery wait); files discover
-  inline. Phone → PC files: up to 2 GB on LAN, 14 MB via ntfy. PC → phone files > 14 MB: envelope with
+  inline. PC → phone files over the relay limit (Wi-Fi direct on): envelope with
   `via:"lan"` + `GET /hoff1/blob/<id>` (encrypted stream, decrypted natively on "Save").
   Android manifest sets `usesCleartextTraffic` (payloads are sealed) and `ACCESS_NETWORK_STATE`.
 - **Receiver rules**: drop anything that doesn't decrypt (closes the old clipboard-injection hole),
@@ -163,13 +172,21 @@ npx --yes eas-cli build -p android --profile preview --non-interactive --no-wait
 - `scripts/android.sh emulator|build [abi]|install`: AVD `hoff_e2e` (headless, WHPX). Builds run in a robocopy mirror
   at `C:\hb\m` because RN's CMake object paths exceed MAX_PATH from the real checkout (subst/junctions don't help:
   node resolves real paths). Builds use `--no-daemon`; resident Gradle/Kotlin daemons once held ~6 GB.
-- Desktop test instance: `CARGO_TARGET_DIR=src-tauri/target-e2e npm run tauri build -- --no-bundle` (the user's
+- Desktop test instance: `CARGO_TARGET_DIR="$PWD/src-tauri/target-e2e" npm run tauri build -- --no-bundle` from the
+  repo root (**absolute path**: cargo runs in `src-tauri`, so a relative one lands in `src-tauri/src-tauri/`; the user's
   running `target\release\hoff.exe` is locked). `HOFF_PROFILE=e2e` = own data dir (`profiles\e2e`), own Downloads
   folder (`Downloads\hoff-e2e`), no clipboard/shortcuts, and loopback-only `/debug/*` endpoints (`diag.rs`, `lan.rs`).
-- Phone test hooks: `HoffDebugReceiver` (adb-only via the `DUMP` permission): PAIR, SET_PEER, SEND_TEXT, SEND_FILE,
-  FEED, SAVE, STATUS, START_SYNC; each logs one `RESULT <tag>` line under logcat tag `hoff`.
-- `node scripts/e2e.mjs [--only name]`: 17 cases — link check, text/links/long text/files (300 KB, 20 MB) both ways
-  over Wi-Fi direct and relay, share sheet, Wi-Fi off fallback, reconnect, listener surviving a UI kill.
+- Phone test hooks: `HoffDebugReceiver` (adb-only via the `DUMP` permission): PAIR, SET_PEER, SET_LAN, SEND_TEXT,
+  SEND_FILE, FEED, SAVE, STATUS, START_SYNC; each logs one `RESULT <tag>` line under logcat tag `hoff`.
+  Desktop: `/debug/set-server` (body `server\ntoken`), `/debug/set-lan` (`1`/`0`).
+- `node scripts/e2e.mjs [--only name]`: 22 cases — link check, text/links/long text/files (300 KB, 20 MB) both ways
+  over Wi-Fi direct and relay, 40 MB both ways over the relay, 70 MB over the limit → LAN pull, clear "too big"
+  error, Wi-Fi direct off → relay, share sheet, Wi-Fi off fallback, reconnect, listener surviving a UI kill.
+  Big-file cases need an own server: `HOFF_E2E_SERVER=http://127.0.0.1:2586 HOFF_E2E_TOKEN=tk_…` (the phone gets
+  127.0.0.1 swapped for 10.0.2.2). Test server: ntfy 2.38.3 binary in WSL Arch (`~/hoff-ntfy`), run with
+  `server/server.yml` rewritten to local paths and a **64M** file limit:
+  `wsl -d archlinux -e sh -c 'cd ~/hoff-ntfy && exec ./ntfy_2.38.3_linux_amd64/ntfy serve --config test.yml'`
+  (user `hoff`, make a token with `ntfy token add hoff`). Without the env vars it runs on ntfy.sh, skipping 4 cases.
   Emulator reaches the PC at `10.0.2.2`; mDNS discovery and Windows Firewall still need a real-device check.
 - Logs: desktop `%APPDATA%\com.hoff.daemon\hoff.log` (rotated at 2 MB; no payloads), phone `adb logcat -s hoff:I`.
 - UI previews without Tauri: `npm run build`, then `scripts/shot.sh dashboard.html out.png 640,476 "?view=actions"`
@@ -180,14 +197,61 @@ npx --yes eas-cli build -p android --profile preview --non-interactive --no-wait
 - The in-app feed polled ntfy every 2.6 s; ntfy rate-limits per IP (phone + PC share it) → 429s. The listener now
   keeps a local inbox (`hoff_inbox.json`); the UI polls that and only backfills from ntfy on first load / refresh.
   Relay calls retry on 429 on both sides.
-- `expo-blur` renders see-through on Android (feed showed behind the composer); solid dock there now.
+- `expo-blur` renders see-through on Android (feed showed behind the composer); solid dock there now
+  (`mobile/src/components/Glass.tsx`: blur on iOS, solid surface on Android, shared by banner/toast/composer).
+- Attachment downloads also retry on 429 (the PC was silently dropping phone files under rate limiting).
+
+### Polish after the factory (2026-11-30, late)
+- Desktop: link card on the dashboard (phone, last seen, transport); toast pill with direction + kind in mono;
+  detects a **Public** Windows network profile (`lan.rs`) — the firewall then blocks Wi-Fi direct — and offers
+  "Fix Wi-Fi" on the link card.
+- Mobile: Geist / Geist Mono / Instrument Serif fonts (`src/theme.ts`), quiet one-line status banners, header link
+  status line (driven by the hello check), pairing copy matching the desktop "Pair" button.
+
+### Two modes + phone settings (2026-12-01, later)
+- **Public mode** (ntfy.sh, no setup): text, links, screenshots, files ≤ 2 MB. **Own-server mode**: files up to the
+  server's limit. Same code; both apps read `attachment_file_size` + `attachment_expiry_duration` from the server
+  (`relay_retention_secs` on desktop, `HoffRelay.relayInfo` cached in `hoff_relay_info.json` on the phone) and show
+  them. Retention is a server setting: ntfy's `DELETE /<topic>/<id>` hides the message but **the file stays
+  downloadable until it expires** (tested), so the app can't delete files early.
+- Phone: `src/components/SettingsSheet.tsx` (relay + mode, Wi-Fi direct switch, re-pair/unpair, background
+  checks); header button "Settings" replaces the Wi-Fi chip and "Setup". Sent files report "on <host> for 6 h";
+  "too big" errors name the server and suggest Wi-Fi direct / own server. Onboarding pairing step explains both modes.
+- Desktop: relay card shows mode + retention, with a link to the self-hosting guide in public mode.
+  `SELF_HOST_GUIDE_URL` (dashboard.ts, SettingsSheet.tsx) points at `github.com/qqueeeeee/hoff/.../server/README.md`,
+  which doesn't exist until the repo is public.
+- The user's relay: Oracle box (`ssh server`, ARM64 Ubuntu), `~/hoff-relay` (docker compose, ntfy v2.38.3, 99 MB
+  limit because Cloudflare Tunnel caps bodies at 100 MB, `web-root: disable`), public at `https://hoff.sasank.lol` via
+  the existing remotely-managed cloudflared tunnel. Token in `~/hoff-relay/.token`.
+- e2e relay cases now switch Wi-Fi direct off on the phone: the emulator discovers the PC over mDNS on the real
+  LAN, so a dead pinned peer no longer forces the relay. 22/22 against the local test server.
+
+### Own server + big files over the relay (2026-12-01, after `4ebeefa`)
+- Relay-first, self-hostable: configurable server + token in the pairing, streamed attachments of any size the
+  server allows, Wi-Fi direct opt-in on both sides, `server/` kit (ntfy `server.yml`, `docker-compose.yml`, README).
+- Verified: `cargo test` 29/29, mobile `npm test` 7/7, tsc clean, e2e **22/22** against a local ntfy (64 MB limit)
+  and 18 + 4 skipped on ntfy.sh. Fixed while testing: Android upload of an over-limit file blocked forever
+  (the server stops reading) → limit pre-check.
+
+### Verification run 2026-12-01 (at `4ebeefa`)
+- `cargo test` 27/27, mobile `npm test` 7/7, `tsc --noEmit` clean (desktop + mobile).
+- Fresh e2e desktop build + fresh local x86_64 APK on the emulator: `node scripts/e2e.mjs` **17/17 passed**.
+- Rebuilt `src-tauri\target\release\hoff.exe` (2026-12-01 07:26) from the same commit.
+- **Not done yet**: a new EAS APK (the latest one, `d4847a10`, predates the factory fixes) and the real-phone
+  check of mDNS discovery + Windows Firewall.
 
 ---
 
 ## 6. Known Limitations & Next Opportunities
 
 1. **iOS parity**: Persistent zero-latency background notifications (`HoffSyncService`) and native Share Sheet (`HoffShareActivity`) are Android-only right now. Full iOS equivalents require Apple signing/Xcode + APNs push relay and a separate iOS Share Extension target.
-2. **Roadmap (agreed 2026-11-30)**: ✅ step 1 pairing + E2E on ntfy. ✅ step 2 direct LAN (mDNS + sealed HTTP instead of pinned TLS: same key, no certs). Next: (3) own relay + FCM to drop the persistent foreground service (needs a Firebase project + a host), (4) one Rust core (UniFFI) replacing the Rust/Kotlin/TS triplication (needs NDK/cargo-ndk in EAS).
-3. **Remaining metadata leak**: ntfy still sees timing, sizes and IPs; on the LAN, others can see a hoff PC exists (mDNS) plus transfer timing/sizes. Windows Firewall must allow `hoff.exe` on private networks or LAN silently falls back to ntfy (and > 14 MB phone → PC fails).
+2. **Roadmap (revised 2026-12-01)**: ✅ step 1 pairing + E2E. ✅ step 2 direct LAN (now opt-in). ✅ step 3 became
+   "self-hostable relay" instead of own relay + FCM: any ntfy server, configurable in the pairing. FCM is dropped for
+   now (doesn't fit self-hosting, blocks F-Droid); the foreground service stays. Next, per the launch plan: run a
+   hosted default ntfy (small VPS, ~100 MB cap), v0.1 release (signed Windows installer/winget, APK on GitHub
+   Releases + Obtainium/F-Droid, landing page in `web/`, license), Show HN / r/selfhosted; then (4) one Rust core
+   (UniFFI) → iOS + macOS. Consider a more searchable name before launch.
+3. **Remaining metadata leak**: the relay sees timing, sizes and IPs; on the LAN (Wi-Fi direct on), others can see a hoff PC exists (mDNS) plus transfer timing/sizes. Windows Firewall must allow `hoff.exe` on private networks or LAN silently falls back to the relay.
+6. **Changing the server needs a re-scan.** Could be pushed to the phone as a sealed "relay changed" envelope over the old server instead.
 4. **iOS**: send/receive is dark until iOS gets a crypto implementation (WebCrypto vectors test in `mobile/src/__tests__` is the reference).
 5. **FCM Push Migration (deferred)**: When ready to remove Android's persistent `"hoff background sync"` ongoing foreground notification completely, replace `HoffSyncService`'s SSE socket with a tiny REST relay + Firebase Cloud Messaging (`google-services.json` + FCM push handler).

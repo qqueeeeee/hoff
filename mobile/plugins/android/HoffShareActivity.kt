@@ -147,7 +147,7 @@ class HoffShareActivity : Activity() {
   }
 
   companion object {
-    /** Files are staged in cache before sending; the LAN path takes up to this, ntfy up to 14 MB. */
+    /** Files are staged in cache before sending; the relay server decides how much it accepts. */
     const val MAX_STAGED_BYTES = 2L shl 30
 
     /** Copies a content:// URI into cacheDir (≤ [MAX_STAGED_BYTES]). Shared with HoffSyncModule. */

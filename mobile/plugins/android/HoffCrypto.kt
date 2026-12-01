@@ -22,7 +22,6 @@ object HoffCrypto {
   const val MAX_FUTURE_SECS = 60L * 60L
   const val MAX_PAYLOAD_CHARS = 8192
   const val MAX_TEXT_BYTES = 64 * 1024
-  const val MAX_FILE_BYTES = 14L * 1024L * 1024L
 
   val KINDS = setOf("youtube_handoff", "url_handoff", "text_handoff", "image_handoff", "file_handoff", "hello")
 
@@ -183,7 +182,8 @@ object HoffCrypto {
       }
       file.via == "attachment" -> {
         val url = attachmentUrl?.trim()
-        if (url.isNullOrEmpty() || !isSafeHttpUrl(url) || file.size > MAX_FILE_BYTES) null else clean to url
+        val max = if (clean.kind == "text_handoff") MAX_TEXT_BYTES.toLong() else HoffLan.MAX_STREAM_FILE_BYTES
+        if (url.isNullOrEmpty() || !isSafeHttpUrl(url) || file.size > max) null else clean to url
       }
       file.via == "lan" -> {
         val url = file.url

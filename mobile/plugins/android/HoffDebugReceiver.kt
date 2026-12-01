@@ -49,13 +49,17 @@ class HoffDebugReceiver : BroadcastReceiver() {
     "PAIR" -> {
       val p = HoffPairing.parseUri(intent.getStringExtra("uri").orEmpty())
         ?: throw HoffRelay.RelayException("invalid pairing uri")
-      if (HoffPairing.load(ctx) != p) HoffRelay.clearSent(ctx)
+      if (!p.sameSecret(HoffPairing.load(ctx))) HoffRelay.clearSent(ctx)
       HoffPairing.save(ctx, p)
       ContextCompat.startForegroundService(
         ctx, Intent(ctx, HoffSyncService::class.java).apply { this.action = HoffSyncService.ACTION_RELOAD_PAIRING }
       )
       HoffRelay.sendHello(ctx, p)
       "paired topic_len=${p.topic.length}"
+    }
+    "SET_LAN" -> {
+      HoffLan.setEnabled(ctx, intent.getStringExtra("on") == "1")
+      "lan=${HoffLan.isEnabled(ctx)}"
     }
     "SET_PEER" -> {
       val host = intent.getStringExtra("host").orEmpty()

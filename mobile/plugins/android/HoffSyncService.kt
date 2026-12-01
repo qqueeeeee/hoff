@@ -219,6 +219,7 @@ class HoffSyncService : Service() {
             setRequestProperty("Accept", "text/event-stream")
             setRequestProperty("Cache-Control", "no-cache")
             setRequestProperty("User-Agent", "hoff-android/0.3.0")
+            active.authorize(this)
           }
 
           val code = conn.responseCode
@@ -393,7 +394,7 @@ class HoffSyncService : Service() {
           val file = env.file ?: return@withWakeLock
           val saved = HoffRelay.saveFile(this, active, env, url)
           HoffLog.i("sync", "saved id=${env.id} size=${file.size}")
-          postSavedNotification(file.name, file.mime, saved)
+          postSavedNotification(file.name, HoffRelay.effectiveMime(file.name, file.mime), saved)
         } catch (e: Exception) {
           HoffLog.w("sync", "download failed", e)
           postSimpleNotification("hoff download failed", e.message ?: "Could not save file")

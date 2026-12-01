@@ -26,6 +26,10 @@ export interface MobileHandoffItem {
   envelope?: string;
   /** file:// URI of a locally decrypted image preview, filled in lazily. */
   previewUri?: string;
+  /** Received files: saved to Downloads already, or the last attempt failed (native records). */
+  downloadState?: "saved" | "failed";
+  /** Why the last download failed, in words for the user. */
+  downloadError?: string;
 }
 
 const MAX_PAYLOAD_CHARS = 8192;
@@ -103,9 +107,17 @@ const B64URL_32_RE = /^[A-Za-z0-9_-]{43}=?$/;
  * Cheap client-side shape check for a `hoff://pair?...` code (protocol/PROTOCOL.md §1) so the UI
  * can give instant feedback. Native code re-validates and is the authority.
  */
+const TOKEN_RE = /^[A-Za-z0-9._-]{1,128}$/;
+
+/** Same rules as the desktop/Android: http(s) + host, no query/fragment/userinfo, no trailing slash. */
+function normalizeServer(raw: string): string | null {
+  const m = /^(https?):\/\/([^/?#@\s]+)(\/[^?#\s]*)?$/i.exec(raw.trim());
+  return m ? `${m[1].toLowerCase()}://${m[2]}${(m[3] ?? "").replace(/\/+$/, "")}` : null;
+}
+
 export function parsePairingUri(
   raw: string,
-): { topic: string; deviceName: string } | null {
+): { topic: string; deviceName: string; server: string | null } | null {
   const match = /^hoff:\/\/pair\?(.*)$/.exec(raw.trim());
   if (!match) return null;
   const params = new Map<string, string>();
@@ -123,9 +135,16 @@ export function parsePairingUri(
   if (params.get("v") !== "1" || !TOPIC_RE.test(topic) || !B64URL_32_RE.test(key)) {
     return null;
   }
+  // Own relay: a present but invalid server or token rejects the code (never silently use ntfy.sh).
+  const rawServer = params.get("s");
+  const server = rawServer === undefined ? null : normalizeServer(rawServer);
+  if (rawServer !== undefined && !server) return null;
+  const token = params.get("a");
+  if (token !== undefined && !TOKEN_RE.test(token)) return null;
   return {
     topic,
     deviceName: sanitizeInboundText(params.get("n") ?? "").slice(0, 64) || "PC",
+    server,
   };
 }
 
@@ -184,6 +203,8 @@ export function parseFeedJson(json: string): MobileHandoffItem[] {
       attachmentUrl: attachmentUrl && isSafeHttpUrl(attachmentUrl) ? attachmentUrl : undefined,
       lanUrl: lanUrl && isSafeHttpUrl(lanUrl) ? lanUrl : undefined,
       envelope: str(e.envelope),
+      downloadState: e.downloadState === "saved" || e.downloadState === "failed" ? e.downloadState : undefined,
+      downloadError: typeof e.downloadError === "string" ? sanitizeInboundText(e.downloadError).slice(0, 200) : undefined,
     };
     if (!item.payload) continue;
     out.push(item);

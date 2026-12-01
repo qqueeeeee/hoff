@@ -2,6 +2,11 @@
 //
 //   node scripts/e2e.mjs [--only name,name] [--keep]   (run scripts/dev-env.sh first, or set ADB)
 //
+// Relay: ntfy.sh by default. Set HOFF_E2E_SERVER (as the PC reaches it, e.g. http://127.0.0.1:2586)
+// and HOFF_E2E_TOKEN to use your own ntfy server; the phone gets the same address with 127.0.0.1
+// swapped for the emulator's 10.0.2.2. Big-file cases expect that server's file limit to be 64 MB
+// (see server/README.md) and are skipped on ntfy.sh, whose anonymous limit is 2 MB.
+//
 // Desktop: launches src-tauri/target-e2e/release/hoff.exe with HOFF_PROFILE=e2e (isolated data dir,
 // Downloads\hoff-e2e, no clipboard access) and talks to its loopback-only /debug endpoints.
 // Phone: com.hoff.mobile with HoffDebugReceiver (adb-only broadcasts), results read from logcat.
@@ -151,9 +156,23 @@ const pcLogMark = () => (existsSync(PC_LOG) ? readFileSync(PC_LOG, "utf8").lengt
 // ---------------------------------------------------------------------------------------------
 
 const LAN_HOST = process.env.HOFF_E2E_LAN_HOST ?? "10.0.2.2"; // emulator's alias for the host
+const SERVER = process.env.HOFF_E2E_SERVER ?? "";
+const TOKEN = process.env.HOFF_E2E_TOKEN ?? "";
+const OWN_SERVER = Boolean(SERVER);
+const MB = 1024 * 1024;
+/** Test server's attachment limit (server/server.yml run with a 64M override). */
+const SERVER_LIMIT = 64 * MB;
 const DEAD_PEER = { host: LAN_HOST, port: 9 }; // forces the relay fallback
 
-const usePeer = (peer) => phone("SET_PEER", peer);
+/**
+ * LAN cases pin the PC's address; relay cases switch Wi-Fi direct off on the phone (a dead peer isn't
+ * enough: the phone may still discover the PC over mDNS).
+ */
+async function usePeer(peer) {
+  const lan = peer !== DEAD_PEER;
+  await phone("SET_LAN", { on: lan ? "1" : "0" });
+  await phone("SET_PEER", lan ? peer : lanPeer());
+}
 const lanPeer = () => ({ host: LAN_HOST, port: pcPort });
 
 async function phoneToPcText(viaLan) {
@@ -169,10 +188,11 @@ async function phoneToPcText(viaLan) {
 async function phoneToPcFile(viaLan, size) {
   await usePeer(viaLan ? lanPeer() : DEAD_PEER);
   const name = `e2e-${viaLan ? "lan" : "relay"}-${size}-${randomBytes(3).toString("hex")}.bin`;
+  const big = size > 4 * MB;
   const res = await phone("SEND_FILE", { size, name }, 180000);
   if (viaLan !== res.includes("Wi-Fi")) throw new Error(`unexpected transport: ${res}`);
   const sent = res.match(/sha256=([0-9a-f]{64})/)[1];
-  const rec = await waitPcHistory((h) => h.direction === "inbound" && h.actionPath?.endsWith(name), 60000);
+  const rec = await waitPcHistory((h) => h.direction === "inbound" && h.actionPath?.endsWith(name), big ? 180000 : 60000);
   if (sha256(readFileSync(rec.actionPath)) !== sent) throw new Error("desktop file differs from what the phone sent");
   return res.replace(/ sha256=\S+/, "");
 }
@@ -206,13 +226,18 @@ async function pcToPhoneFile(size) {
   const data = randomBytes(size);
   writeFileSync(local, data);
   const mark = phoneMark();
+  const viaLan = OWN_SERVER && size > SERVER_LIMIT;
   await pc("POST", "/debug/send-file", local);
-  const line = await waitPhoneLog(new RegExp(`recv id=\\S+ kind=file_handoff via=${size > 14_000_000 ? "lan" : "attachment"}`), 90000, mark);
+  const line = await waitPhoneLog(new RegExp(`recv id=\\S+ kind=file_handoff via=${viaLan ? "lan" : "attachment"}`), 180000, mark);
   const id = line.match(/id=(\S+)/)[1];
   await feedWith(id);
   const saved = await phone("SAVE", { id }, 240000);
   const m = saved.match(/size=(\d+) sha256=([0-9a-f]+)/);
   if (!m || Number(m[1]) !== size || m[2] !== sha256(data)) throw new Error(`phone saved wrong bytes: ${saved}`);
+  // Saving again must reuse the first download (the phone remembers it), not fetch a second copy.
+  const again = await phone("SAVE", { id }, 60000);
+  const uri = (t) => t.match(/uri=(\S+)/)?.[1];
+  if (uri(again) !== uri(saved)) throw new Error(`second save downloaded again: ${uri(saved)} vs ${uri(again)}`);
   return saved.replace(/uri=\S+ /, "");
 }
 
@@ -287,6 +312,38 @@ async function survivesUiKill() {
   return pcToPhoneText("text");
 }
 
+/** Wi-Fi direct off on the phone: even with the PC reachable, a file goes through the relay. */
+async function lanOffUsesRelay() {
+  await usePeer(lanPeer());
+  await phone("SET_LAN", { on: "0" });
+  try {
+    const name = `e2e-lanoff-${randomBytes(3).toString("hex")}.bin`;
+    const res = await phone("SEND_FILE", { size: 200 * 1024, name }, 120000);
+    if (res.includes("Wi-Fi")) throw new Error(`went over Wi-Fi with Wi-Fi direct off: ${res}`);
+    await waitPcHistory((h) => h.direction === "inbound" && h.actionPath?.endsWith(name), 60000);
+  } finally {
+    await phone("SET_LAN", { on: "1" });
+  }
+  return "relay";
+}
+
+/** Over the server's limit with Wi-Fi direct off: the phone must say why, not fail silently. */
+async function tooBigSaysSo() {
+  await usePeer(DEAD_PEER);
+  await phone("SET_LAN", { on: "0" });
+  try {
+    await phone("SEND_FILE", { size: SERVER_LIMIT + 4 * MB, name: `e2e-toobig-${randomBytes(3).toString("hex")}.bin` }, 180000);
+  } catch (e) {
+    if (/Too big for \S+ \(limit 64/.test(e.message)) return e.message.replace(/^phone SEND_FILE: /, "");
+    throw e;
+  } finally {
+    await phone("SET_LAN", { on: "1" });
+  }
+  throw new Error("an oversized file was accepted");
+}
+
+const ownServerOnly = (fn) => () => (OWN_SERVER ? fn() : "skipped (needs HOFF_E2E_SERVER)");
+
 const TESTS = [
   ["link check (hello)", () => linkCheck()],
   ["phone->pc text (lan)", () => phoneToPcText(true)],
@@ -297,7 +354,11 @@ const TESTS = [
   ["phone->pc file 300KB (relay)", () => phoneToPcFile(false, 300 * 1024)],
   ["phone->pc file 20MB (lan)", () => phoneToPcFile(true, 20 * 1024 * 1024)],
   ["pc->phone file 300KB (relay)", () => pcToPhoneFile(300 * 1024)],
-  ["pc->phone file 20MB (lan pull)", () => pcToPhoneFile(20 * 1024 * 1024)],
+  ["phone->pc file 40MB (relay)", ownServerOnly(() => phoneToPcFile(false, 40 * MB))],
+  ["pc->phone file 40MB (relay)", ownServerOnly(() => pcToPhoneFile(40 * MB))],
+  ["pc->phone file 70MB (over limit -> lan pull)", ownServerOnly(() => pcToPhoneFile(70 * MB))],
+  ["phone->pc over limit, Wi-Fi direct off -> clear error", ownServerOnly(() => tooBigSaysSo())],
+  ["Wi-Fi direct off -> relay", () => lanOffUsesRelay()],
   ["phone->pc long text (lan)", () => phoneToPcLongText(true)],
   ["phone->pc long text (relay)", () => phoneToPcLongText(false)],
   ["pc->phone long text", () => pcToPhoneLongText()],
@@ -315,10 +376,28 @@ async function main() {
   await startPc();
   log(`desktop e2e instance up on port ${pcPort}`);
 
+  // Relay: our own server if given (the PC checks it answers), else ntfy.sh. Wi-Fi direct on both
+  // sides; individual cases turn it off.
+  const relayMark = pcLogMark();
+  let uri = (await pc("POST", "/debug/set-server", `${SERVER}\n${TOKEN}`)).trim();
+  if (OWN_SERVER) {
+    // Only a changed server reconnects (the profile may already have this one saved).
+    const deadline = Date.now() + 20000;
+    while (/relay server changed/.test(pcLogSince(relayMark)) && !/relay server changed[^]*ntfy connected/.test(pcLogSince(relayMark))) {
+      if (Date.now() > deadline) throw new Error("desktop never connected to " + SERVER);
+      await sleep(300);
+    }
+    // The emulator reaches the host's loopback as 10.0.2.2.
+    uri = uri.replace(/(&s=http%3A%2F%2F)(127\.0\.0\.1|localhost)/, `$1${LAN_HOST}`);
+  }
+  log(`relay: ${SERVER || "ntfy.sh"}`);
+  await pc("POST", "/debug/set-lan", "1");
+
   // Pair the phone with the test instance and make sure its listener is running.
   adb("shell", `am start -n ${PKG}/.MainActivity`);
   await sleep(2500);
-  await phone("PAIR", { uri: (await pc("GET", "/debug/pairing-uri")).trim() });
+  await phone("SET_LAN", { on: "1" });
+  await phone("PAIR", { uri });
   await phone("START_SYNC");
   for (let i = 0; ; i++) {
     if ((await phone("STATUS")).includes('"connected":true')) break;

@@ -20,15 +20,34 @@ export interface NativeSyncStatus {
   linkSeenMs?: number;
 }
 
+/** The relay in use and its own settings (0 = unknown). */
+export interface RelayInfo {
+  host: string;
+  customServer: boolean;
+  hasToken: boolean;
+  /** Largest file the server takes, bytes. */
+  fileLimit: number;
+  /** How long the server keeps files, seconds. */
+  retentionSecs: number;
+  lanEnabled: boolean;
+}
+
 export interface PairingState {
   paired: boolean;
   deviceName?: string | null;
+  /** Relay host (no token), e.g. "ntfy.sh". */
+  server?: string | null;
+  customServer?: boolean;
+  /** "Wi-Fi direct": try the PC on the local network before the relay. */
+  lanEnabled?: boolean;
 }
 
 interface HoffSyncBridgeType {
   getPairing(): Promise<PairingState>;
   pairWithUri(uri: string): Promise<{ deviceName: string }>;
   unpair(): Promise<boolean>;
+  setLanEnabled(enabled: boolean): Promise<boolean>;
+  getRelayInfo(refresh: boolean): Promise<RelayInfo>;
   checkLink(): Promise<boolean>;
   sendText(text: string): Promise<{ kind: string; payload: string }>;
   sendFile(uri: string, fileName: string | null, mime: string | null): Promise<string>;
@@ -78,6 +97,20 @@ export async function getPairingState(): Promise<PairingState> {
 export async function pairWithUri(uri: string): Promise<string> {
   const res = await requireBridge().pairWithUri(uri.trim());
   return res.deviceName;
+}
+
+export async function setLanEnabled(enabled: boolean): Promise<boolean> {
+  return requireBridge().setLanEnabled(enabled);
+}
+
+/** Cached relay info; `refresh` asks the server again (falls back to the cache offline). */
+export async function getRelayInfo(refresh = false): Promise<RelayInfo | null> {
+  if (!isRelaySupported) return null;
+  try {
+    return await requireBridge().getRelayInfo(refresh);
+  } catch {
+    return null;
+  }
 }
 
 export async function unpair(): Promise<void> {

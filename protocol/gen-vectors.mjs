@@ -33,6 +33,10 @@ const out = {
   note: "Fixed-nonce vectors for cross-language tests. Real code MUST use random nonces.",
   key_b64u: b64u(key), topic,
   pairing_uri: `hoff://pair?v=1&t=${topic}&k=${b64u(key)}&n=Test%20PC`,
+  // Own relay (PROTOCOL.md section 1): server URL + access token, both URL-encoded.
+  pairing_uri_custom_server:
+    `hoff://pair?v=1&t=${topic}&k=${b64u(key)}&n=Test%20PC` +
+    `&s=${encodeURIComponent("https://relay.example.com:8443")}&a=${encodeURIComponent("tk_abc123")}`,
   envelope: { nonce_b64u: b64u(nonce1), aad: "hoff1:" + topic, json, expected: env },
   file: { nonce_b64u: b64u(nonce2), aad: fileAad, plaintext_b64u: b64u(fileBytes), expected_b64u: sealedFile },
   lan: {

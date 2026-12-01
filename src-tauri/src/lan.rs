@@ -4,13 +4,16 @@
 //! (envelopes, chunked file streams, acks), so there are no certificates to pin and a stranger on
 //! the network can neither read nor forge traffic. The PC advertises itself over mDNS; the phone
 //! pushes to `/hoff1/msg` and `/hoff1/file`, and pulls large PC files from `/hoff1/blob/<id>`.
+//!
+//! Optional ("Wi-Fi direct" setting, off by default): the relay is the main path. While it is off
+//! nothing listens on the network and nothing is advertised (test profiles still bind, for /debug).
 
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -165,6 +168,8 @@ struct Blob {
 
 /// LAN server state, owned by `DaemonState`.
 pub struct LanHub {
+    /// The user's "Wi-Fi direct" setting.
+    enabled: AtomicBool,
     port: AtomicU16,
     active: AtomicUsize,
     /// Windows calls the current network "Public": its firewall then blocks phones from reaching
@@ -177,6 +182,7 @@ pub struct LanHub {
 impl Default for LanHub {
     fn default() -> Self {
         Self {
+            enabled: AtomicBool::new(false),
             port: AtomicU16::new(0),
             active: AtomicUsize::new(0),
             network_public: std::sync::atomic::AtomicBool::new(false),
@@ -187,6 +193,14 @@ impl Default for LanHub {
 }
 
 impl LanHub {
+    pub fn enabled(&self) -> bool {
+        self.enabled.load(Ordering::Relaxed)
+    }
+
+    pub fn set_enabled(&self, on: bool) {
+        self.enabled.store(on, Ordering::Relaxed);
+    }
+
     pub fn port(&self) -> Option<u16> {
         match self.port.load(Ordering::Acquire) {
             0 => None,
@@ -231,6 +245,9 @@ impl LanHub {
 /// (Re-)announces `hoff-<d>._hoff._tcp.local.` for the current pairing. Call after re-pairing.
 pub fn advertise(state: &DaemonState) {
     let Some(port) = state.lan.port() else { return };
+    if !state.lan.enabled() {
+        return unadvertise(state);
+    }
     let d = discovery_id(&state.pairing().topic);
     let Ok(mut guard) = state.lan.mdns.lock() else { return };
 
@@ -265,8 +282,26 @@ pub fn advertise(state: &DaemonState) {
     }
 }
 
-/// Binds the LAN listener, starts accepting connections and advertises over mDNS.
+/// Stops announcing this PC (Wi-Fi direct turned off).
+pub fn unadvertise(state: &DaemonState) {
+    let Ok(mut guard) = state.lan.mdns.lock() else { return };
+    if let Some((daemon, registered)) = guard.as_mut() {
+        if let Some(old) = registered.take() {
+            let _ = daemon.unregister(&old);
+        }
+    }
+}
+
+/// Binds the LAN listener (once), starts accepting connections and advertises over mDNS. Does
+/// nothing while Wi-Fi direct is off, except in test profiles (they need the /debug routes).
 pub fn start(app: AppHandle, state: Arc<DaemonState>) {
+    if state.lan.port().is_some() {
+        return advertise(&state);
+    }
+    if !state.lan.enabled() && crate::diag::profile().is_none() {
+        crate::hlog!("Wi-Fi direct is off; not listening on the LAN");
+        return;
+    }
     let listener = TcpListener::bind(("0.0.0.0", PREFERRED_PORT)).or_else(|_| TcpListener::bind(("0.0.0.0", 0)));
     let listener = match listener {
         Ok(l) => l,
@@ -282,7 +317,7 @@ pub fn start(app: AppHandle, state: Arc<DaemonState>) {
 
     let watcher_state = Arc::clone(&state);
     let _ = std::thread::Builder::new().name("hoff-net-profile".to_string()).spawn(move || loop {
-        let public = network_is_public();
+        let public = watcher_state.lan.enabled() && network_is_public();
         if watcher_state.lan.network_public.swap(public, Ordering::Relaxed) != public {
             crate::hlog!("network profile: {}", if public { "Public (LAN may be firewalled)" } else { "Private" });
         }
@@ -402,6 +437,11 @@ fn handle_connection(mut conn: TcpStream, app: &AppHandle, state: &Arc<DaemonSta
         return respond(&mut conn, 411, b"");
     }
 
+    // Wi-Fi direct off (the listener only exists for a test profile): refuse, the phone falls back.
+    if !state.lan.enabled() && !(head.path.starts_with("/debug/") && debug_allowed(peer)) {
+        return respond(&mut conn, 403, b"");
+    }
+
     let started = Instant::now();
     let result = match (head.method.as_str(), head.path.as_str()) {
         ("POST", "/hoff1/msg") => handle_msg(&head, &mut reader, app, state),
@@ -456,6 +496,17 @@ fn handle_debug<R: Read>(head: &Head, reader: &mut R, app: &AppHandle, state: &A
         }
         ("POST", "/debug/send-file") => {
             tauri::async_runtime::block_on(clipboard::send_file_handoff(app, state, PathBuf::from(body)))
+        }
+        // body = "<server>\n<token>" (both may be empty = default relay)
+        ("POST", "/debug/set-server") => {
+            let (server, token) = body.split_once('\n').unwrap_or((body.as_str(), ""));
+            tauri::async_runtime::block_on(crate::apply_relay_server(app, state, server, token))?;
+            Ok(state.pairing().uri("hoff e2e"))
+        }
+        // body = "1" | "0"
+        ("POST", "/debug/set-lan") => {
+            crate::apply_lan_enabled(app, state, body.trim() == "1");
+            Ok(String::new())
         }
         _ => Err("unknown debug route".to_string()),
     }
@@ -568,7 +619,7 @@ fn handle_file<R: Read>(head: &Head, reader: &mut R, app: &AppHandle, state: &Ar
 }
 
 /// Streams into `<downloads>/<name>.hoffpart`, then renames over a reserved unique name.
-fn receive_to_downloads<R: Read>(
+pub(crate) fn receive_to_downloads<R: Read>(
     src: &mut R,
     dir: &Path,
     name: &str,

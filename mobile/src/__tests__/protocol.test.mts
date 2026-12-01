@@ -40,7 +40,15 @@ test("parsePairingUri accepts the shared vector and rejects bad codes", () => {
   assert.deepEqual(parsePairingUri(vectors.pairing_uri), {
     topic: "hoff_abcdefghijklmnopqrstuvwxyz",
     deviceName: "Test PC",
+    server: null,
   });
+  assert.deepEqual(parsePairingUri(vectors.pairing_uri_custom_server), {
+    topic: "hoff_abcdefghijklmnopqrstuvwxyz",
+    deviceName: "Test PC",
+    server: "https://relay.example.com:8443",
+  });
+  assert.equal(parsePairingUri(vectors.pairing_uri + "&s=ftp%3A%2F%2Fx.org"), null);
+  assert.equal(parsePairingUri(vectors.pairing_uri + "&a=bad%20token"), null);
   assert.equal(parsePairingUri("https://ntfy.sh/hoff_dev_sandbox_99"), null);
   assert.equal(parsePairingUri("hoff://pair?v=2&t=hoff_abcdefghijklmnopqrstuvwxyz&k=" + "A".repeat(43)), null);
   assert.equal(parsePairingUri("hoff://pair?v=1&t=hoff_dev_sandbox_99&k=" + "A".repeat(43)), null);

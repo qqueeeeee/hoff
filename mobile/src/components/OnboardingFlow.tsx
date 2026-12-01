@@ -236,6 +236,10 @@ export function OnboardingFlow({
               Scan the QR code in hoff on your PC. Only paired devices can read
               your handoffs. Everything is end-to-end encrypted.
             </Text>
+            <Text style={styles.stageNote}>
+              Works right away over the free public relay for text, links and screenshots. For big
+              files, run your own server and set it on your PC before scanning.
+            </Text>
 
             <PairingPanel
               pairedDeviceName={pairedDeviceName}
@@ -512,6 +516,14 @@ const styles = StyleSheet.create({
     fontSize: 25,
     letterSpacing: -0.7,
     color: PALETTE.ink,
+  },
+  stageNote: {
+    fontFamily: FONT.regular,
+    fontSize: 12.5,
+    lineHeight: 18,
+    color: PALETTE.inkMuted,
+    marginTop: -6,
+    marginBottom: 14,
   },
   stageSub: {
     marginTop: 6,

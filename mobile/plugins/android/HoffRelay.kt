@@ -19,9 +19,9 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * Sending and receiving for the phone. Sends go straight to the PC over the LAN when it is
- * reachable (HoffLan) and fall back to ntfy otherwise; the feed comes from ntfy history merged with
- * a local log of what this phone sent.
+ * Sending and receiving for the phone. Everything goes through the relay server (ntfy.sh or the
+ * user's own); with Wi-Fi direct on, sends try the PC on the LAN first (HoffLan). The feed comes
+ * from the relay history merged with a local log of what this phone sent.
  */
 object HoffRelay {
   private const val USER_AGENT = "hoff-android/0.4.0"
@@ -29,15 +29,93 @@ object HoffRelay {
   private const val MAX_SENT_LOG = 50
   private val sentLogLock = Any()
 
-  class RelayException(message: String) : IOException(message)
+  open class RelayException(message: String) : IOException(message)
 
-  private fun open(url: String, method: String, connectMs: Int, readMs: Int): HttpURLConnection =
+  /** The relay refused an upload as too large (HTTP 413). */
+  class TooLargeException(message: String) : RelayException(message)
+
+  /** Opens a request to the relay server, with its access token. */
+  private fun open(pairing: HoffPairing, url: String, method: String, connectMs: Int, readMs: Int): HttpURLConnection =
     (URL(url).openConnection() as HttpURLConnection).apply {
       requestMethod = method
       connectTimeout = connectMs
       readTimeout = readMs
       setRequestProperty("User-Agent", USER_AGENT)
+      pairing.authorize(this)
     }
+
+  /**
+   * The relay's own settings, from ntfy's `GET /v1/account`: largest file (bytes on the wire) and
+   * how long it keeps files (seconds). Null fields = unknown. The app only reports these.
+   */
+  data class RelayInfo(val fileLimit: Long?, val retentionSecs: Long?)
+
+  private const val RELAY_INFO_FILE = "hoff_relay_info.json"
+
+  private fun fetchRelayInfo(pairing: HoffPairing): RelayInfo? = try {
+    val conn = open(pairing, "${pairing.server}/v1/account", "GET", 8000, 8000)
+    try {
+      if (conn.responseCode !in 200..299) {
+        null
+      } else {
+        val limits = JSONObject(conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }).optJSONObject("limits")
+        RelayInfo(
+          limits?.optLong("attachment_file_size", 0L)?.takeIf { it > 0L },
+          limits?.optLong("attachment_expiry_duration", 0L)?.takeIf { it > 0L }
+        )
+      }
+    } finally {
+      conn.disconnect()
+    }
+  } catch (_: Exception) {
+    null
+  }
+
+  /** Cached per server; [refresh] asks the server again (falls back to the cache when offline). */
+  fun relayInfo(context: Context, pairing: HoffPairing, refresh: Boolean): RelayInfo {
+    val file = File(context.filesDir, RELAY_INFO_FILE)
+    val cached = try {
+      JSONObject(file.readText(Charsets.UTF_8)).takeIf { it.optString("server") == pairing.server }?.let {
+        RelayInfo(it.optLong("fileLimit", 0L).takeIf { v -> v > 0L }, it.optLong("retentionSecs", 0L).takeIf { v -> v > 0L })
+      }
+    } catch (_: Exception) {
+      null
+    }
+    if (!refresh && cached != null) return cached
+    val fresh = fetchRelayInfo(pairing) ?: return cached ?: RelayInfo(null, null)
+    try {
+      file.writeText(
+        JSONObject().put("server", pairing.server).put("fileLimit", fresh.fileLimit ?: 0L)
+          .put("retentionSecs", fresh.retentionSecs ?: 0L).toString(),
+        Charsets.UTF_8
+      )
+    } catch (_: Exception) {
+    }
+    return fresh
+  }
+
+  fun formatDuration(secs: Long): String = when {
+    secs >= 2 * 86400 -> "${secs / 86400} days"
+    secs >= 3600 -> "${(secs + 1800) / 3600} h"
+    else -> "${maxOf(1L, secs / 60)} min"
+  }
+
+  /** "on hoff.example.com for 6 h" — where a sent file waits and for how long. */
+  fun retentionNote(context: Context, pairing: HoffPairing): String {
+    val secs = relayInfo(context, pairing, refresh = false).retentionSecs
+    return if (secs != null) "on ${pairing.host} for ${formatDuration(secs)}" else "on ${pairing.host}"
+  }
+
+  private fun tooLarge(context: Context, pairing: HoffPairing): TooLargeException {
+    val limit = relayInfo(context, pairing, refresh = false).fileLimit?.let { " (limit ${HoffCrypto.formatSize(it)})" }.orEmpty()
+    val hint = when {
+      !HoffLan.isEnabled(context) && pairing.isDefaultServer -> " Turn on Wi-Fi direct to send it at home, or run your own server for big files."
+      !HoffLan.isEnabled(context) -> " Turn on Wi-Fi direct to send it at home."
+      pairing.isDefaultServer -> " Run your own server for big files."
+      else -> ""
+    }
+    return TooLargeException("Too big for ${pairing.host}$limit.$hint")
+  }
 
   /**
    * Runs one relay request, retrying while ntfy rate-limits us (429). ntfy.sh limits per IP, and the
@@ -54,14 +132,20 @@ object HoffRelay {
         Thread.sleep(delaysMs[attempt++])
         continue
       }
-      throw RelayException(if (code == 429) "The relay is busy right now. Try again in a minute." else "$what returned $code")
+      throw when (code) {
+        429 -> RelayException("The relay is busy right now. Try again in a minute.")
+        404, 410 -> RelayException("This file is no longer on the relay (it only keeps files for a while). Send it again from your PC.")
+        413 -> TooLargeException("Too big for your relay server.")
+        401, 403 -> RelayException("The relay server refused this phone. Re-scan the pairing code on your PC.")
+        else -> RelayException("$what returned $code")
+      }
     }
   }
 
   private fun postSealed(pairing: HoffPairing, sealed: String) {
     val body = sealed.toByteArray(Charsets.UTF_8)
     withRateLimitRetry("relay") {
-      val conn = open(pairing.endpoint, "POST", 10000, 15000)
+      val conn = open(pairing, pairing.endpoint, "POST", 10000, 15000)
       try {
         conn.doOutput = true
         conn.setFixedLengthStreamingMode(body.size)
@@ -75,21 +159,42 @@ object HoffRelay {
     }
   }
 
-  private fun putAttachment(pairing: HoffPairing, env: HoffCrypto.Envelope, bytes: ByteArray) {
-    val sealed = HoffCrypto.seal(pairing.key, HoffCrypto.fileAad(pairing.topic, env.id), bytes)
+  /**
+   * Uploads `size` bytes from [input] as an encrypted stream (PROTOCOL.md §5.3) bound to `env.id`;
+   * the sealed envelope (`file.via = "attachment"`) rides in the `Message` header. Streams, so any
+   * size works without holding the file in memory.
+   */
+  private fun putAttachment(context: Context, pairing: HoffPairing, env: HoffCrypto.Envelope, size: Long, input: () -> java.io.InputStream) {
     val message = HoffCrypto.sealEnvelope(pairing.key, pairing.topic, env)
-    withRateLimitRetry("upload") {
-      val conn = open(pairing.endpoint, "PUT", 15000, 90000)
-      try {
-        conn.doOutput = true
-        conn.setFixedLengthStreamingMode(sealed.size)
-        conn.setRequestProperty("Filename", "hoff.bin")
-        conn.setRequestProperty("Message", message)
-        conn.outputStream.use { it.write(sealed) }
-        conn.responseCode to Unit
-      } finally {
-        conn.disconnect()
+    val wireLen = HoffLan.streamLength(size)
+    // Ask first: a relay that refuses a big upload stops reading it, and the write would then block.
+    if (wireLen > (1L shl 20)) {
+      relayInfo(context, pairing, refresh = true).fileLimit?.let { limit -> if (wireLen > limit) throw tooLarge(context, pairing) }
+    }
+    try {
+      withRateLimitRetry("upload") {
+        val conn = open(pairing, pairing.endpoint, "PUT", 15000, 120000)
+        try {
+          conn.doOutput = true
+          conn.setFixedLengthStreamingMode(wireLen)
+          conn.setRequestProperty("Filename", "hoff.bin")
+          conn.setRequestProperty("Message", message)
+          try {
+            input().use { src ->
+              conn.outputStream.buffered(256 * 1024).use { HoffLan.writeStream(src, it, pairing, env.id, size) }
+            }
+          } catch (e: IOException) {
+            // The relay may refuse early (413/429) and close the connection mid-upload; its status
+            // code says why. If there is none, this rethrows from responseCode below.
+            HoffLog.w("relay", "upload interrupted: ${e.message}")
+          }
+          conn.responseCode to Unit
+        } finally {
+          conn.disconnect()
+        }
       }
+    } catch (e: TooLargeException) {
+      throw tooLarge(context, pairing)
     }
   }
 
@@ -132,16 +237,15 @@ object HoffRelay {
         from, "text_handoff", "",
         HoffCrypto.FileMeta("text.txt", "text/plain", size, "attachment")
       )
-      putAttachment(pairing, longEnv, bytes)
+      putAttachment(context, pairing, longEnv, size) { ByteArrayInputStream(bytes) }
       recordSent(context, longEnv.copy(payload = text, file = null))
     }
     return kind to text
   }
 
   /**
-   * Sends a local file: directly over the LAN when the PC is reachable (any size up to
-   * [HoffLan.MAX_STREAM_FILE_BYTES]), otherwise as a sealed ntfy attachment (≤ 14 MB). Returns the
-   * display summary.
+   * Sends a local file: over the LAN when Wi-Fi direct is on and the PC answers, otherwise as an
+   * encrypted attachment on the relay (as large as the server allows). Returns the display summary.
    */
   fun sendFile(context: Context, pairing: HoffPairing, file: File, displayName: String, mime: String): String {
     val size = file.length()
@@ -158,20 +262,19 @@ object HoffRelay {
       return "$summary · Wi-Fi"
     }
 
-    if (size > HoffCrypto.MAX_FILE_BYTES) {
-      throw RelayException("PC not reachable on this Wi-Fi. Files over 14 MB need the same network as your PC.")
+    if (size > HoffLan.MAX_STREAM_FILE_BYTES) {
+      throw RelayException("Files over ${HoffCrypto.formatSize(HoffLan.MAX_STREAM_FILE_BYTES)} can't be sent.")
     }
-    val bytes = file.readBytes()
     val env = HoffCrypto.newEnvelope(from, kind, summary, HoffCrypto.FileMeta(name, cleanMime, size, "attachment"))
     try {
-      putAttachment(pairing, env, bytes)
+      putAttachment(context, pairing, env, size) { FileInputStream(file) }
     } catch (e: Exception) {
       HoffLog.w("send", "file id=${env.id} via=ntfy failed", e)
       throw e
     }
-    HoffLog.i("send", "file id=${env.id} size=$size via=ntfy")
+    HoffLog.i("send", "file id=${env.id} size=$size via=relay")
     recordSent(context, env)
-    return summary
+    return "$summary · ${retentionNote(context, pairing)}"
   }
 
   // ---- link check (PROTOCOL.md §3 "hello") ----
@@ -251,6 +354,7 @@ object HoffRelay {
   /** Clears local history (on re-pair / unpair). */
   fun clearSent(context: Context) {
     synchronized(sentLogLock) { File(context.filesDir, SENT_LOG_FILE).delete() }
+    synchronized(downloadsLock) { File(context.filesDir, DOWNLOADS_FILE).delete() }
     File(context.filesDir, LINK_FILE).delete()
     synchronized(inboxLock) { File(context.filesDir, INBOX_FILE).delete() }
   }
@@ -318,34 +422,38 @@ object HoffRelay {
     }
   }
 
-  /** Downloads a sealed ntfy attachment and decrypts it with the envelope's file AAD. */
-  fun fetchAttachment(pairing: HoffPairing, env: HoffCrypto.Envelope, url: String, maxPlainBytes: Long): ByteArray {
-    if (!HoffCrypto.isSafeHttpUrl(url)) throw RelayException("Blocked unsafe URL")
-    val maxSealed = maxPlainBytes + HoffCrypto.NONCE_LEN + HoffCrypto.TAG_BITS / 8
-    // Connect, retrying while ntfy rate-limits (429); the body is read below on the open connection.
+  /**
+   * Decrypts a relay attachment (an encrypted stream bound to the envelope id) into [out]. [url] must
+   * already point at our own server (see [HoffPairing.attachmentUrl]).
+   */
+  private fun streamAttachment(pairing: HoffPairing, env: HoffCrypto.Envelope, url: String, out: OutputStream) {
+    val file = env.file ?: throw RelayException("Item has no file")
+    if (!HoffCrypto.isSafeHttpUrl(url) || !url.startsWith("${pairing.server}/file/")) throw RelayException("Blocked unsafe URL")
+    val wireLen = HoffLan.streamLength(file.size)
+    // Connect, retrying while the relay rate-limits (429); the body is read below on the open connection.
     val conn = withRateLimitRetry("download") {
-      val c = open(url, "GET", 15000, 90000)
+      val c = open(pairing, url, "GET", 15000, 120000)
       val code = c.responseCode
       if (code !in 200..299) c.disconnect()
       code to c
     }
     try {
-      if (conn.contentLengthLong > maxSealed) throw RelayException("attachment larger than announced")
-      val out = ByteArrayOutputStream()
-      conn.inputStream.use { input ->
-        val buf = ByteArray(16 * 1024)
-        while (true) {
-          val n = input.read(buf)
-          if (n <= 0) break
-          out.write(buf, 0, n)
-          if (out.size() > maxSealed) throw RelayException("attachment larger than announced")
-        }
-      }
-      return HoffCrypto.open(pairing.key, HoffCrypto.fileAad(pairing.topic, env.id), out.toByteArray())
-        ?: throw RelayException("attachment failed to decrypt")
+      val len = conn.contentLengthLong
+      if (len >= 0 && len != wireLen) throw RelayException("attachment size doesn't match")
+      conn.inputStream.buffered(256 * 1024).use { HoffLan.readStream(it, out, pairing, env.id, file.size) }
+      out.flush()
     } finally {
       conn.disconnect()
     }
+  }
+
+  /** Downloads and decrypts a small attachment (long text) into memory. */
+  fun fetchAttachment(pairing: HoffPairing, env: HoffCrypto.Envelope, url: String, maxPlainBytes: Long): ByteArray {
+    val size = env.file?.size ?: throw RelayException("Item has no file")
+    if (size > maxPlainBytes) throw RelayException("attachment larger than allowed")
+    val out = ByteArrayOutputStream(size.toInt())
+    streamAttachment(pairing, env, url, out)
+    return out.toByteArray()
   }
 
   /** Saves into the public Downloads/hoff folder and returns a content:// URI that can be opened. */
@@ -353,8 +461,20 @@ object HoffRelay {
     saveStreamToDownloads(context, name, mime) { it.write(bytes) }
 
   /** Streams into Downloads/hoff; the partial entry is removed if [write] throws. */
-  fun saveStreamToDownloads(context: Context, name: String, mime: String, write: (OutputStream) -> Unit): Uri {
+  /**
+   * The sender's MIME type, or one guessed from the file extension when the sender only said "some
+   * bytes". Android picks the app to open a file by this (e.g. the package installer for an APK).
+   */
+  fun effectiveMime(name: String, mime: String): String {
+    val generic = mime.isBlank() || mime == "application/octet-stream" || mime == "binary/octet-stream"
+    if (!generic) return mime
+    val ext = name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+    return android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+  }
+
+  fun saveStreamToDownloads(context: Context, name: String, rawMime: String, write: (OutputStream) -> Unit): Uri {
     val safeName = HoffCrypto.sanitizeFileName(name)
+    val mime = effectiveMime(safeName, rawMime)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
       val resolver = context.contentResolver
       val values = ContentValues().apply {
@@ -393,8 +513,8 @@ object HoffRelay {
   }
 
   /**
-   * Decrypts an item's file into [out], from ntfy (`via = "attachment"`, needs [attachmentUrl]) or
-   * from the PC's LAN server (`via = "lan"`).
+   * Decrypts an item's file into [out], from the relay (`via = "attachment"`, needs [attachmentUrl])
+   * or from the PC's LAN server (`via = "lan"`).
    */
   fun fetchFileTo(pairing: HoffPairing, env: HoffCrypto.Envelope, attachmentUrl: String?, out: OutputStream) {
     val file = env.file ?: throw RelayException("Item has no file")
@@ -402,17 +522,90 @@ object HoffRelay {
       "lan" -> HoffLan.fetchBlob(pairing, env, out)
       "attachment" -> {
         val url = attachmentUrl ?: throw RelayException("Nothing to download")
-        out.write(fetchAttachment(pairing, env, url, file.size))
-        out.flush()
+        streamAttachment(pairing, env, url, out)
       }
       else -> throw RelayException("This item was sent from this phone")
     }
   }
 
-  /** Decrypts an item's file into Downloads/hoff and returns its URI. */
+  /**
+   * Decrypts an item's file into Downloads/hoff and returns its URI. Every save (in-app tap,
+   * notification button) goes through here, so the outcome is recorded per item: a file saved before
+   * and still present is reused instead of downloaded again, and a failure is remembered with its reason.
+   */
   fun saveFile(context: Context, pairing: HoffPairing, env: HoffCrypto.Envelope, attachmentUrl: String?): Uri {
     val file = env.file ?: throw RelayException("Item has no file")
-    return saveStreamToDownloads(context, file.name, file.mime) { fetchFileTo(pairing, env, attachmentUrl, it) }
+    savedUri(context, env.id)?.let { return it }
+    return try {
+      saveStreamToDownloads(context, file.name, file.mime) { fetchFileTo(pairing, env, attachmentUrl, it) }
+        .also { recordDownload(context, env.id, JSONObject().put("state", "saved").put("uri", it.toString())) }
+    } catch (e: Exception) {
+      val reason = (e as? RelayException)?.message ?: "Couldn't download the file. Check your connection and try again."
+      recordDownload(context, env.id, JSONObject().put("state", "failed").put("error", reason))
+      throw if (e is RelayException) e else RelayException(reason)
+    }
+  }
+
+  // ---- download state per received file (read by the feed, written by saveFile) ----
+
+  private const val DOWNLOADS_FILE = "hoff_downloads.json"
+  private const val MAX_DOWNLOAD_RECORDS = 200
+  private val downloadsLock = Any()
+
+  private fun loadDownloads(context: Context): JSONObject = synchronized(downloadsLock) {
+    try {
+      val f = File(context.filesDir, DOWNLOADS_FILE)
+      if (f.exists()) JSONObject(f.readText(Charsets.UTF_8)) else JSONObject()
+    } catch (_: Exception) {
+      JSONObject()
+    }
+  }
+
+  private fun recordDownload(context: Context, id: String, record: JSONObject?) {
+    synchronized(downloadsLock) {
+      try {
+        val all = loadDownloads(context)
+        if (record == null) all.remove(id) else all.put(id, record.put("atMs", System.currentTimeMillis()))
+        // Keep the newest records only.
+        val keys = all.keys().asSequence().toList()
+        if (keys.size > MAX_DOWNLOAD_RECORDS) {
+          keys.sortedBy { all.optJSONObject(it)?.optLong("atMs") ?: 0L }
+            .take(keys.size - MAX_DOWNLOAD_RECORDS).forEach { all.remove(it) }
+        }
+        val tmp = File(context.filesDir, "$DOWNLOADS_FILE.tmp")
+        tmp.writeText(all.toString(), Charsets.UTF_8)
+        val dst = File(context.filesDir, DOWNLOADS_FILE)
+        if (!tmp.renameTo(dst)) {
+          dst.delete()
+          tmp.renameTo(dst)
+        }
+      } catch (e: Exception) {
+        HoffLog.w("downloads", "record failed", e)
+      }
+    }
+  }
+
+  /** The earlier save of item [id], if the file is still there (the user may have deleted it). */
+  private fun savedUri(context: Context, id: String): Uri? {
+    val rec = loadDownloads(context).optJSONObject(id) ?: return null
+    if (rec.optString("state") != "saved") return null
+    val uri = Uri.parse(rec.optString("uri"))
+    val exists = try {
+      context.contentResolver.openInputStream(uri)?.use { true } ?: false
+    } catch (_: Exception) {
+      false
+    }
+    if (!exists) recordDownload(context, id, null)
+    return if (exists) uri else null
+  }
+
+  /** Adds `downloadState` ("saved" | "failed") and `downloadError` to a feed item from the records. */
+  private fun withDownloadState(item: JSONObject, records: JSONObject): JSONObject {
+    val rec = records.optJSONObject(item.optString("id")) ?: return item
+    return JSONObject(item.toString()).apply {
+      put("downloadState", rec.optString("state"))
+      rec.optString("error").takeIf { it.isNotEmpty() }?.let { put("downloadError", it) }
+    }
   }
 
   fun viewIntent(uri: Uri, mime: String): Intent = Intent(Intent.ACTION_VIEW).apply {
@@ -427,7 +620,8 @@ object HoffRelay {
       null
     } else {
       val env = HoffCrypto.openEnvelope(pairing.key, pairing.topic, outer.optString("message", ""))
-      val attachmentUrl = outer.optJSONObject("attachment")?.optString("url", "")?.ifEmpty { null }
+      // Only the /file/<name> part of the announced URL is used, fetched from our own server.
+      val attachmentUrl = pairing.attachmentUrl(outer.optJSONObject("attachment")?.optString("url", ""))
       env?.let { HoffCrypto.validateInbound(it, attachmentUrl) }
         ?.let { (clean, url) -> Triple(clean, url, outer.optLong("time", 0L)) }
     }
@@ -451,8 +645,9 @@ object HoffRelay {
     }
     val items = JSONArray()
     val seen = HashSet<String>()
+    val downloads = loadDownloads(context)
     for (item in loadInbox(context)) {
-      if (seen.add(item.optString("id"))) items.put(item)
+      if (seen.add(item.optString("id"))) items.put(withDownloadState(item, downloads))
     }
     // Items this phone sent (LAN sends never touch ntfy).
     for (env in loadSent(context)) {
@@ -479,7 +674,7 @@ object HoffRelay {
   private fun pollRemote(context: Context, pairing: HoffPairing, since: String): List<JSONObject> {
     val ownId = HoffDeviceId.resolve(context)
     val text = withRateLimitRetry("feed") {
-      val conn = open("${pairing.endpoint}/json?poll=1&since=${Uri.encode(since)}", "GET", 10000, 20000)
+      val conn = open(pairing, "${pairing.endpoint}/json?poll=1&since=${Uri.encode(since)}", "GET", 10000, 20000)
       try {
         val code = conn.responseCode
         code to (if (code in 200..299) conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() } else "")

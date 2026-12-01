@@ -1,0 +1,28 @@
+# ntfy configuration for a private hoff relay. See server/README.md.
+# Everything hoff sends is end-to-end encrypted, so this server only ever stores ciphertext.
+
+# Public URL of this server, exactly as phones and PCs reach it (scheme + host, no trailing slash).
+# Change this. hoff only uses the /file/<id> part of attachment links, but ntfy needs it set.
+base-url: "https://hoff.example.com"
+listen-http: ":2586"
+
+# Message cache (lets a device that was offline catch up) and encrypted file storage.
+cache-file: "/var/lib/ntfy/cache.db"
+cache-duration: "12h"
+attachment-cache-dir: "/var/lib/ntfy/attachments"
+attachment-file-size-limit: "2G"
+attachment-total-size-limit: "20G"
+attachment-expiry-duration: "6h"
+
+# Private by default: only holders of an access token can use it.
+auth-file: "/var/lib/ntfy/user.db"
+auth-default-access: "deny-all"
+
+# hoff talks to the server often (phone + PC behind one IP); loosen the per-IP limits.
+visitor-request-limit-burst: 200
+visitor-request-limit-replenish: "2s"
+visitor-attachment-total-size-limit: "20G"
+visitor-attachment-daily-bandwidth-limit: "50G"
+
+# No web app: visitors see nothing; hoff only uses the API.
+web-root: disable

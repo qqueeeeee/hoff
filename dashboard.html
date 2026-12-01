@@ -615,6 +615,92 @@
                 </div>
               </div>
 
+              <!-- Connection: relay server + Wi-Fi direct -->
+              <div
+                class="rounded-2xl bg-[#121210]/90 border border-[#2e2d29] p-3.5 space-y-3"
+              >
+                <div class="flex items-center justify-between gap-4">
+                  <div class="min-w-0">
+                    <div class="text-[13px] font-medium text-[#edebe5]">Relay server</div>
+                    <div class="font-mono text-[11px] text-[#858379] mt-0.5 truncate" id="relay-summary">
+                      ntfy.sh · public
+                    </div>
+                  </div>
+                  <button
+                    id="btn-relay-edit"
+                    type="button"
+                    class="shrink-0 h-7 px-3 rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.1] text-[11.5px] text-[#edebe5] transition-colors cursor-pointer"
+                  >
+                    Use my own
+                  </button>
+                </div>
+                <p id="relay-mode" class="text-[11.5px] leading-snug text-[#858379]">
+                  Public relay: text, links, screenshots and small files.
+                </p>
+                <form id="relay-form" class="hidden space-y-2" autocomplete="off">
+                  <div class="flex gap-2">
+                    <input
+                      id="relay-server"
+                      type="text"
+                      spellcheck="false"
+                      placeholder="https://ntfy.example.com"
+                      class="min-w-0 flex-1 h-8 px-2.5 rounded-lg bg-black/30 border border-white/[0.1] focus:border-white/[0.25] outline-none font-mono text-[11.5px] text-[#edebe5] placeholder:text-[#5e5c56]"
+                    />
+                    <input
+                      id="relay-token"
+                      type="password"
+                      spellcheck="false"
+                      placeholder="access token (optional)"
+                      class="w-[168px] h-8 px-2.5 rounded-lg bg-black/30 border border-white/[0.1] focus:border-white/[0.25] outline-none font-mono text-[11.5px] text-[#edebe5] placeholder:text-[#5e5c56]"
+                    />
+                  </div>
+                  <div class="flex items-center justify-between gap-3">
+                    <p id="relay-feedback" class="min-w-0 text-[11px] text-[#858379]">
+                      Any ntfy server works. Still end-to-end encrypted; re-scan the code on your phone after.
+                    </p>
+                    <div class="shrink-0 flex items-center gap-1.5">
+                      <button
+                        id="btn-relay-default"
+                        type="button"
+                        class="h-7 px-3 rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.1] text-[11.5px] text-[#a3a199] transition-colors cursor-pointer"
+                      >
+                        Use ntfy.sh
+                      </button>
+                      <button
+                        id="btn-relay-save"
+                        type="submit"
+                        class="h-7 px-3 rounded-full bg-[#edebe5] hover:bg-white text-[#0a0a09] text-[11.5px] font-medium transition-colors cursor-pointer"
+                      >
+                        Connect
+                      </button>
+                    </div>
+                  </div>
+                </form>
+
+                <div class="h-px bg-[#262521]"></div>
+
+                <div class="flex items-center justify-between gap-4">
+                  <div class="min-w-0">
+                    <div class="text-[13px] font-medium text-[#edebe5]">Wi-Fi direct</div>
+                    <div class="text-[11.5px] text-[#858379]">
+                      On the same network, send straight to the phone with no size limit.
+                    </div>
+                  </div>
+                  <button
+                    id="btn-toggle-lan"
+                    type="button"
+                    role="switch"
+                    aria-checked="false"
+                    class="shrink-0 w-10 h-5 rounded-full border border-white/15 relative transition-colors cursor-pointer"
+                  >
+                    <span
+                      id="lan-knob"
+                      class="block w-3.5 h-3.5 rounded-full bg-[#edebe5] transition-transform"
+                    ></span>
+                  </button>
+                </div>
+              </div>
+
               <!-- Bi-Directional Mobile Sync Card -->
               <div
                 class="rounded-2xl bg-[#121210]/90 border border-[#2e2d29] p-3.5 space-y-3"

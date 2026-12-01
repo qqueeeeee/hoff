@@ -76,6 +76,8 @@ pub fn envelope_aad(topic: &str) -> Vec<u8> {
     format!("hoff1:{topic}").into_bytes()
 }
 
+/// Retired single-seal attachment AAD (attachments are chunked streams now); kept for the vector test.
+#[cfg(test)]
 pub fn file_aad(topic: &str, id: &str) -> Vec<u8> {
     format!("hoff1:file:{topic}:{id}").into_bytes()
 }

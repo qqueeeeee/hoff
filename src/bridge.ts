@@ -40,14 +40,24 @@ function demo(cmd: string): unknown {
         theme: params.get("theme") ?? "aurora",
         clipboardShortcut: "ctrl+alt+b",
         pairedDeviceName: "DESKTOP-DEMO",
-        lanAddress: "192.168.1.20:47812",
+        lanAddress: params.has("lan") ? "192.168.1.20:47812" : null,
+        lanEnabled: params.has("lan"),
         linkedPeer: params.has("unlinked") ? null : { name: "Google Pixel 8", lastSeenMs: now - 90_000 },
         networkPublic: params.has("public"),
         history: DEMO_HISTORY,
       };
     case "get_pairing":
     case "reset_pairing":
-      return { uri: "hoff://pair?v=1&t=hoff_demo&k=demo", qrSvg: DEMO_QR, deviceName: "DESKTOP-DEMO" };
+      return {
+        uri: "hoff://pair?v=1&t=hoff_demo&k=demo",
+        qrSvg: DEMO_QR,
+        deviceName: "DESKTOP-DEMO",
+        server: params.has("own") ? "https://hoff.example.com" : "https://ntfy.sh",
+        customServer: params.has("own"),
+        hasToken: params.has("own"),
+        relayLimit: params.has("own") ? 99 * 1024 ** 2 : 2 * 1024 ** 2,
+        relayRetentionSecs: params.has("own") ? 6 * 3600 : 3 * 3600,
+      };
     case "send_manual_handoff":
       return "text_handoff";
     case "send_clipboard_handoff":

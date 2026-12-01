@@ -56,6 +56,8 @@ struct DashboardSnapshot {
     paired_device_name: String,
     /// `ip:port` of the direct LAN server, if it is running.
     lan_address: Option<String>,
+    /// The "Wi-Fi direct" setting.
+    lan_enabled: bool,
     /// The phone last heard from on this pairing (set by its `hello` or any message).
     linked_peer: Option<clipboard::LinkedPeer>,
     /// The current network is "Public" in Windows, so the firewall may block Wi-Fi direct.
@@ -242,6 +244,14 @@ struct PairingInfo {
     uri: String,
     qr_svg: String,
     device_name: String,
+    /// Relay base URL in use.
+    server: String,
+    custom_server: bool,
+    has_token: bool,
+    /// Largest file the relay takes (bytes, 0 = unknown).
+    relay_limit: u64,
+    /// How long the relay keeps files (seconds, 0 = unknown).
+    relay_retention_secs: u64,
 }
 
 fn pairing_info(state: &DaemonState) -> PairingInfo {
@@ -251,7 +261,72 @@ fn pairing_info(state: &DaemonState) -> PairingInfo {
         uri: pairing.uri(&name),
         qr_svg: pairing.qr_svg(&name),
         device_name: name,
+        custom_server: pairing.server != pairing::DEFAULT_SERVER,
+        has_token: pairing.token.is_some(),
+        server: pairing.server,
+        relay_limit: state.relay_file_limit.load(Ordering::Relaxed),
+        relay_retention_secs: state.relay_retention_secs.load(Ordering::Relaxed),
     }
+}
+
+/// Switches the relay (empty `server` = the default). Keeps topic + key, but the phone has to scan
+/// the new QR code to learn the address. Checks that the server answers before saving.
+pub(crate) async fn apply_relay_server(
+    app: &AppHandle,
+    state: &Arc<DaemonState>,
+    server: &str,
+    token: &str,
+) -> Result<(), String> {
+    let server = if server.trim().is_empty() {
+        pairing::DEFAULT_SERVER.to_string()
+    } else {
+        pairing::normalize_server(server)?
+    };
+    let token = Some(token.trim().to_string()).filter(|t| !t.is_empty());
+    if token.as_deref().is_some_and(|t| !pairing::is_valid_token(t)) {
+        return Err("that access token has characters a token can't have".to_string());
+    }
+    let mut next = state.pairing();
+    clipboard::probe_relay(&state.http_client, &server, token.as_deref(), &next.topic).await?;
+    if next.server == server && next.token == token {
+        return Ok(());
+    }
+    next.server = server;
+    next.token = token;
+    let path = app_data_file(app, PAIRING_FILE).ok_or_else(|| "no app data dir".to_string())?;
+    next.save(&path).map_err(|err| format!("failed to save pairing: {err}"))?;
+    hlog!("relay server changed to {}", next.server);
+    state.replace_pairing(next);
+    state.clear_peer();
+    clipboard::refresh_relay_limit(state).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_relay_server(
+    server: String,
+    token: String,
+    app: AppHandle,
+    state: State<'_, Arc<DaemonState>>,
+) -> Result<PairingInfo, String> {
+    apply_relay_server(&app, &state, &server, &token).await?;
+    Ok(pairing_info(&state))
+}
+
+pub(crate) fn apply_lan_enabled(app: &AppHandle, state: &Arc<DaemonState>, enabled: bool) {
+    state.lan.set_enabled(enabled);
+    write_app_data_file(app, "lan.txt", if enabled { b"1" } else { b"0" });
+    if enabled {
+        lan::start(app.clone(), Arc::clone(state));
+    } else {
+        lan::unadvertise(state);
+    }
+    hlog!("Wi-Fi direct {}", if enabled { "on" } else { "off" });
+}
+
+#[tauri::command]
+fn set_lan_enabled(enabled: bool, app: AppHandle, state: State<'_, Arc<DaemonState>>) {
+    apply_lan_enabled(&app, &state, enabled);
 }
 
 #[tauri::command]
@@ -262,7 +337,10 @@ fn get_pairing(state: State<'_, Arc<DaemonState>>) -> PairingInfo {
 /// Rotates topic + key. Every paired phone stops decrypting until it scans the new QR code.
 #[tauri::command]
 fn reset_pairing(app: AppHandle, state: State<'_, Arc<DaemonState>>) -> Result<PairingInfo, String> {
-    let next = Pairing::generate();
+    let mut next = Pairing::generate();
+    let current = state.pairing();
+    next.server = current.server;
+    next.token = current.token;
     let path = app_data_file(&app, PAIRING_FILE).ok_or_else(|| "no app data dir".to_string())?;
     next.save(&path).map_err(|err| format!("failed to save pairing: {err}"))?;
     state.replace_pairing(next);
@@ -331,7 +409,8 @@ fn get_dashboard_state(app: AppHandle, state: State<'_, Arc<DaemonState>>) -> Da
         theme,
         clipboard_shortcut: read_saved_shortcut(&app),
         paired_device_name: device_name(),
-        lan_address: state.lan.address(),
+        lan_address: state.lan.enabled().then(|| state.lan.address()).flatten(),
+        lan_enabled: state.lan.enabled(),
         linked_peer: state.linked_peer.lock().ok().and_then(|g| g.clone()),
         network_public: state.lan.network_public.load(Ordering::Relaxed),
         history,
@@ -749,6 +828,8 @@ pub fn run() {
             open_received_file,
             get_pairing,
             reset_pairing,
+            set_relay_server,
+            set_lan_enabled,
             hide_dashboard,
             quit_daemon
         ])
@@ -819,6 +900,7 @@ pub fn run() {
             state.youtube_enabled.store(read_saved_bool(&app_handle, "youtube.txt", true), Ordering::Relaxed);
             state.receive_enabled.store(read_saved_bool(&app_handle, "receive.txt", true), Ordering::Relaxed);
             state.auto_copy_inbound.store(read_saved_bool(&app_handle, "autocopy.txt", true), Ordering::Relaxed);
+            state.lan.set_enabled(read_saved_bool(&app_handle, "lan.txt", false));
             if profile.is_some() {
                 // A test instance must never touch the real clipboard.
                 state.auto_copy_inbound.store(false, Ordering::Relaxed);

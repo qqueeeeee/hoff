@@ -38,6 +38,7 @@ object HoffLan {
   private const val PEER_FILE = "hoff_lan_peer.json"
   private const val USER_AGENT = "hoff-android/0.4.0"
   private const val DISCOVERY_TIMEOUT_MS = 3000L
+  private const val SETTINGS_FILE = "hoff_settings.json"
   private val refreshing = AtomicBoolean(false)
 
   data class Peer(val host: String, val port: Int) {
@@ -250,6 +251,7 @@ object HoffLan {
     discoverInline: Boolean,
     attempt: (Peer) -> Boolean
   ): Boolean {
+    if (!isEnabled(ctx)) return false
     if (!onLocalNetwork(ctx)) {
       HoffLog.i("lan", "skip: not on Wi-Fi/Ethernet")
       return false
@@ -279,6 +281,33 @@ object HoffLan {
     result.exceptionOrNull()?.let { HoffLog.w("lan", "$label ${peer.host}:${peer.port} failed after ${ms}ms", it) }
       ?: HoffLog.i("lan", "$label ${peer.host}:${peer.port} acked=${result.getOrNull()} in ${ms}ms")
     return result.getOrDefault(false)
+  }
+
+  // ---- "Wi-Fi direct" setting (off by default; the relay is the main path) ----
+
+  /** Read from a file, not SharedPreferences: the UI and `:sync` processes both need the live value. */
+  fun isEnabled(ctx: Context): Boolean = try {
+    val f = File(ctx.filesDir, SETTINGS_FILE)
+    f.exists() && JSONObject(f.readText(Charsets.UTF_8)).optBoolean("lanEnabled", false)
+  } catch (_: Exception) {
+    false
+  }
+
+  fun setEnabled(ctx: Context, on: Boolean) {
+    val f = File(ctx.filesDir, SETTINGS_FILE)
+    val json = try {
+      if (f.exists()) JSONObject(f.readText(Charsets.UTF_8)) else JSONObject()
+    } catch (_: Exception) {
+      JSONObject()
+    }
+    json.put("lanEnabled", on)
+    val tmp = File(ctx.filesDir, "$SETTINGS_FILE.tmp")
+    tmp.writeText(json.toString(), Charsets.UTF_8)
+    if (!tmp.renameTo(f)) {
+      f.writeText(json.toString(), Charsets.UTF_8)
+      tmp.delete()
+    }
+    HoffLog.i("lan", "Wi-Fi direct ${if (on) "on" else "off"}")
   }
 
   /** Test hook (adb only, see HoffDebugReceiver): pins the PC address, e.g. 10.0.2.2 from an emulator. */
@@ -368,9 +397,12 @@ object HoffLan {
       val code = try {
         conn.responseCode
       } catch (e: Exception) {
-        throw HoffRelay.RelayException("PC not reachable. Join the same Wi-Fi as your PC and try again.")
+        throw HoffRelay.RelayException(
+          "This file was too big for the relay, so your PC is holding it. Download it on the same Wi-Fi as your PC."
+        )
       }
-      if (code == 404) throw HoffRelay.RelayException("This file is no longer offered. Send it again from the PC.")
+      if (code == 404) throw HoffRelay.RelayException("Your PC isn't holding this file anymore. Send it again from the PC.")
+      if (code == 403) throw HoffRelay.RelayException("Wi-Fi direct is off on your PC, so it can't hand over this file. Turn it on, or send a smaller file.")
       if (code != 200) throw HoffRelay.RelayException("PC returned $code")
       val len = conn.contentLengthLong
       if (len != -1L && len != streamLength(file.size)) throw HoffRelay.RelayException("size mismatch")

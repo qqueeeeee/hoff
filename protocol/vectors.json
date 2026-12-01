@@ -3,6 +3,7 @@
   "key_b64u": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
   "topic": "hoff_abcdefghijklmnopqrstuvwxyz",
   "pairing_uri": "hoff://pair?v=1&t=hoff_abcdefghijklmnopqrstuvwxyz&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Test%20PC",
+  "pairing_uri_custom_server": "hoff://pair?v=1&t=hoff_abcdefghijklmnopqrstuvwxyz&k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&n=Test%20PC&s=https%3A%2F%2Frelay.example.com%3A8443&a=tk_abc123",
   "envelope": {
     "nonce_b64u": "oKGio6Slpqeoqaqr",
     "aad": "hoff1:hoff_abcdefghijklmnopqrstuvwxyz",

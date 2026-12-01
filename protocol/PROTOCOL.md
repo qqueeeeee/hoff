@@ -15,13 +15,21 @@ The desktop generates, once, and persists:
 It is shown as a QR code / copyable string:
 
 ```
-hoff://pair?v=1&t=<topic>&k=<base64url(key), no padding>&n=<urlencoded device name>
+hoff://pair?v=1&t=<topic>&k=<base64url(key), no padding>&n=<urlencoded device name>[&s=<server>][&a=<token>]
 ```
 
-The phone stores `topic` + `key`. "Reset pairing" on the desktop generates a new pair; old
-devices then stop decrypting and must re-scan.
+- `s`: the relay's base URL (URL-encoded), when it isn't the default `https://ntfy.sh`.
+- `a`: an access token for a private relay, sent as `Authorization: Bearer <token>` on every
+  request to that server and never anywhere else.
+
+The phone stores all of it. "Reset pairing" on the desktop generates a new topic + key (same
+server); old devices then stop decrypting and must re-scan. Changing the server keeps topic + key,
+but the phone has to re-scan to learn the new address.
 
 Validation on import: `v == 1`, topic matches `^hoff_[a-z2-7]{26}$`, key decodes to exactly 32 bytes.
+If present, `s` must be `http`/`https` with a host and no query, fragment or credentials (trailing
+slashes are dropped), and `a` must match `^[A-Za-z0-9._-]{1,128}$`. A present but invalid `s` or `a`
+rejects the whole code; it never falls back to the default relay.
 
 ## 2. Encoding
 
@@ -78,11 +86,16 @@ PC's computer name), no `file`. Never shown as a handoff or copied anywhere.
 
 So each side can show "linked with X · seen 2 min ago" instead of guessing whether the pairing works.
 
-## 4. Transport on ntfy
+## 4. Transport on the relay (ntfy)
+
+The relay is any ntfy server: `https://ntfy.sh` unless the pairing says otherwise. `<server>` below is
+the pairing's server. Senders may read the relay's file limit from `GET <server>/v1/account`
+(`limits.attachment_file_size`, bytes on the wire) and refuse oversized files up front; the relay
+answers `413` otherwise.
 
 ### Inline (text / links)
 
-`POST https://ntfy.sh/<topic>` with the envelope as the body (`text/plain`).
+`POST <server>/<topic>` with the envelope as the body (`text/plain`).
 **No** `X-Click`, `X-Title`, `Title` or other plaintext headers.
 
 ntfy turns bodies over 4096 bytes into attachments, so when the envelope would exceed
@@ -90,26 +103,38 @@ ntfy turns bodies over 4096 bytes into attachments, so when the envelope would e
 `type: "text_handoff"`, `payload: ""`, `file: {name: "text.txt", mime: "text/plain", size, via: "attachment"}`.
 The receiver downloads, opens it and uses the UTF-8 text as the payload. Max text: 64 KiB.
 
-### Attachment (files, images, long text ≤ 14 MiB plaintext)
+### Attachment (files, images, long text)
 
 ```
-PUT https://ntfy.sh/<topic>
-Filename: hoff.bin
-Message:  <envelope>          (with file.via = "attachment")
-body:     seal(key, aad = UTF-8("hoff1:file:" + topic + ":" + id), file bytes)
+PUT <server>/<topic>
+Filename:       hoff.bin
+Message:        <envelope>          (with file.via = "attachment")
+Content-Length: streamLength(file.size)
+body:           encrypted stream (§5.3) of the file bytes, bound to the envelope id
 ```
 
-The receiver takes the URL from the ntfy event's `attachment.url` (must be http/https),
-downloads it, opens it with the same key and AAD, and saves it under `file.name`.
+Size: up to whatever the relay accepts (ntfy.sh: 2 MiB anonymous) and at most 8 GiB; long text at
+most 64 KiB. The stream format lets both sides encrypt and decrypt without holding the file in memory.
 
-### LAN pull (desktop → phone, files > 14 MiB)
+The receiver keeps only the `/file/<name>` part of the event's `attachment.url` (`name` must match
+`^[A-Za-z0-9._-]{1,128}$` and not start with `.`) and downloads `<server>/file/<name>` from **its own**
+relay, with its token. The relay builds that URL from its own configured base URL, which may be
+unreachable from the device or point anywhere else. The body must be exactly
+`streamLength(file.size)` bytes and is decrypted as in §5.3, then saved under `file.name`.
+
+*(Earlier hoff1 builds sealed attachments in one piece with AAD `"hoff1:file:" + topic + ":" + id`;
+that form is retired and no longer accepted.)*
+
+### LAN pull (desktop → phone, files over the relay's limit, Wi-Fi direct on)
 
 `POST` an inline envelope with `file.via = "lan"` and `file.url = http://<pc-ip>:<port>/hoff1/blob/<id>`.
 The phone GETs that URL and receives an encrypted **stream** (§5.3) bound to the envelope id.
 
-## 5. Direct LAN transport
+## 5. Direct LAN transport ("Wi-Fi direct", optional)
 
-When phone and PC share a network they talk directly, with no relay and no size limit. The
+Off by default on both devices; each has its own switch. While it is off the PC neither listens on the
+network nor advertises itself, and the phone never tries the LAN. With it on, when phone and PC share
+a network they talk directly, with no relay and no size limit. The
 connection is plain HTTP/1.1. Confidentiality and integrity come from the same pairing key, so
 there are no TLS certificates to pin. A host that does not hold the key can only see ciphertext
 sizes and timing, and cannot forge an acknowledgement (§5.4), so the sender detects it and falls back to ntfy.
@@ -158,12 +183,13 @@ After the PC has accepted (and, for files, fully stored) an item it answers `200
 ```
 
 The phone treats the item as delivered only if this opens to the same `id`; otherwise it sends the
-item again over ntfy (≤ 14 MiB) and dedupe by `id` drops any duplicate. Rejected requests get
+item again over the relay and dedupe by `id` drops any duplicate. Rejected requests get
 `4xx` with an empty body.
 
 ## 6. Things v1 explicitly does not protect
 
-ntfy (and anyone watching the topic) can see message timing, sizes, and sender IPs.
+The relay (and anyone watching the topic) can see message timing, sizes, and sender IPs. A
+private relay with `auth-default-access: deny-all` (see `server/`) keeps strangers off the topic.
 Topic names are unguessable but not authenticated: a stranger who learns the topic can post
 junk that receivers drop, and can replay old envelopes, which the id/ts rules reject.
 On the LAN, anyone on the network can see that a hoff PC is present (its mDNS advert) along with

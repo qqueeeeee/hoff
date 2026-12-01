@@ -23,7 +23,8 @@ pub const STATUS_EVENT: &str = "hoff://status";
 /// The linked phone was heard from (dashboard refreshes its "linked" line).
 pub const PEER_EVENT: &str = "hoff://peer";
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
-const NTFY_FILE_LIMIT_BYTES: u64 = 14 * 1024 * 1024;
+/// Sentinel error from [`send_with_retry`] when the relay refuses an upload as too large (413).
+const RELAY_TOO_LARGE: &str = "relay:413";
 const MAX_HISTORY: usize = 16;
 const MAX_SEEN_IDS: usize = 256;
 const MAX_INBOUND_PAYLOAD_CHARS: usize = 8192;
@@ -69,6 +70,10 @@ pub struct DaemonState {
     pub pairing: RwLock<Pairing>,
     /// Bumped on re-pair so the receiver drops its stream and reconnects to the new topic.
     pub pairing_epoch: AtomicU64,
+    /// Largest attachment the relay accepts (bytes on the wire), from `GET /v1/account`; 0 = unknown.
+    pub relay_file_limit: AtomicU64,
+    /// How long the relay keeps files before deleting them (seconds, 0 = unknown).
+    pub relay_retention_secs: AtomicU64,
     pub downloads_dir: PathBuf,
     /// Direct LAN transport (mDNS + HTTP server); see lan.rs.
     pub lan: lan::LanHub,
@@ -130,6 +135,8 @@ impl DaemonState {
             history: Mutex::new(Vec::new()),
             pairing: RwLock::new(pairing),
             pairing_epoch: AtomicU64::new(0),
+            relay_file_limit: AtomicU64::new(0),
+            relay_retention_secs: AtomicU64::new(0),
             downloads_dir,
             lan: lan::LanHub::default(),
             seen: Mutex::new((HashSet::new(), VecDeque::new())),
@@ -385,26 +392,30 @@ fn record_and_emit(
 const RATE_LIMIT_BACKOFF: [Duration; 3] =
     [Duration::from_millis(1500), Duration::from_secs(4), Duration::from_secs(8)];
 
-/// Sends one relay request built by `build`, retrying on 429.
+/// Sends one relay request built by `build`, retrying on 429. A 413 comes back as [`RELAY_TOO_LARGE`].
 async fn send_with_retry(
     what: &str,
-    build: impl Fn() -> reqwest::RequestBuilder,
+    build: impl Fn() -> Result<reqwest::RequestBuilder, String>,
 ) -> Result<(), String> {
     for attempt in 0..=RATE_LIMIT_BACKOFF.len() {
-        let response = build().send().await.map_err(|err| format!("ntfy {what} failed: {err}"))?;
+        let response = build()?.send().await.map_err(|err| format!("relay {what} failed: {err}"))?;
         let status = response.status();
         if status.is_success() {
             return Ok(());
         }
-        if status.as_u16() == 429 {
-            if let Some(delay) = RATE_LIMIT_BACKOFF.get(attempt) {
-                hlog!("ntfy {what} rate-limited (429), retry in {} ms", delay.as_millis());
-                tokio::time::sleep(*delay).await;
-                continue;
+        match status.as_u16() {
+            429 => {
+                if let Some(delay) = RATE_LIMIT_BACKOFF.get(attempt) {
+                    hlog!("relay {what} rate-limited (429), retry in {} ms", delay.as_millis());
+                    tokio::time::sleep(*delay).await;
+                    continue;
+                }
+                return Err("the relay is busy right now; try again in a minute".to_string());
             }
-            return Err("the relay is busy right now; try again in a minute".to_string());
+            413 => return Err(RELAY_TOO_LARGE.to_string()),
+            401 | 403 => return Err("the relay refused this device (check the server's access token)".to_string()),
+            _ => return Err(format!("relay {what} returned status: {status}")),
         }
-        return Err(format!("ntfy {what} returned status: {status}"));
     }
     unreachable!("loop returns on the last attempt")
 }
@@ -412,35 +423,188 @@ async fn send_with_retry(
 async fn post_sealed(state: &DaemonState, pairing: &Pairing, sealed_envelope: String) -> Result<(), String> {
     // No X-Click / X-Title / Title headers: those would leak plaintext to the relay.
     send_with_retry("POST", || {
-        state
-            .http_client
-            .post(pairing.endpoint())
-            .timeout(Duration::from_secs(10))
-            .header("Content-Type", "text/plain")
-            .body(sealed_envelope.clone())
+        Ok(pairing.authorize(
+            state
+                .http_client
+                .post(pairing.endpoint())
+                .timeout(Duration::from_secs(10))
+                .header("Content-Type", "text/plain")
+                .body(sealed_envelope.clone()),
+        ))
     })
     .await
 }
 
-/// Uploads `bytes` sealed with the file AAD; the envelope (with `file.via = "attachment"`) rides in `Message`.
-async fn put_sealed_attachment(
+/// What an attachment upload reads its plaintext from.
+enum UploadSource {
+    Bytes(Vec<u8>),
+    File(PathBuf),
+}
+
+/// Human message for a file the relay won't take.
+/// Short host of the relay, e.g. "ntfy.sh".
+pub fn relay_host(pairing: &Pairing) -> String {
+    Url::parse(&pairing.server)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_string()))
+        .unwrap_or_else(|| pairing.server.clone())
+}
+
+/// "3 h", "45 min", "2 days".
+pub fn format_duration(secs: u64) -> String {
+    match secs {
+        0 => "a while".to_string(),
+        s if s >= 2 * 86_400 => format!("{} days", s / 86_400),
+        s if s >= 3_600 => format!("{} h", (s + 1_800) / 3_600),
+        s => format!("{} min", (s / 60).max(1)),
+    }
+}
+
+fn too_large_message(state: &DaemonState) -> String {
+    let pairing = state.pairing();
+    let limit = state.relay_file_limit.load(Ordering::Relaxed);
+    let host = relay_host(&pairing);
+    let limit = if limit > 0 { format!(" (limit {})", format_bytes(limit)) } else { String::new() };
+    if pairing.is_default_server() {
+        format!("too big for {host}{limit}. Turn on Wi-Fi direct to send it at home, or run your own server for big files")
+    } else if state.lan.enabled() {
+        format!("too big for {host}{limit}")
+    } else {
+        format!("too big for {host}{limit}. Turn on Wi-Fi direct to send it at home")
+    }
+}
+
+/// Toast after a file went through the relay: where it sits and for how long.
+fn note_retention(app: &AppHandle, state: &DaemonState) {
+    let pairing = state.pairing();
+    let secs = state.relay_retention_secs.load(Ordering::Relaxed);
+    emit_local_status(
+        app,
+        &format!("stored encrypted on {} · deleted after {}", relay_host(&pairing), format_duration(secs)),
+    );
+}
+
+/// Uploads the plaintext as an encrypted stream (PROTOCOL.md §5.3) bound to `env.id`; the sealed
+/// envelope (with `file.via = "attachment"`) rides in the `Message` header. Files are encrypted to
+/// a temp file first, so memory use stays flat for any size.
+async fn put_stream_attachment(
     state: &DaemonState,
     pairing: &Pairing,
     env: &Envelope,
-    bytes: &[u8],
+    source: UploadSource,
 ) -> Result<(), String> {
-    let sealed = crypto::seal(&pairing.key, &crypto::file_aad(&pairing.topic, &env.id), bytes);
+    let size = env.file.as_ref().map_or(0, |f| f.size);
+    let wire_len = lan::stream_len(size);
+    let limit = state.relay_file_limit.load(Ordering::Relaxed);
+    if limit > 0 && wire_len > limit {
+        return Err(RELAY_TOO_LARGE.to_string());
+    }
     let message = crypto::seal_envelope(&pairing.key, &pairing.topic, env);
-    send_with_retry("upload", || {
-        state
-            .http_client
-            .put(pairing.endpoint())
-            .timeout(Duration::from_secs(90))
-            .header("Filename", "hoff.bin")
-            .header("Message", message.clone())
-            .body(sealed.clone())
+    let (key, topic, id) = (pairing.key, pairing.topic.clone(), env.id.clone());
+
+    enum Sealed {
+        Memory(Vec<u8>),
+        Temp(PathBuf),
+    }
+    let sealed = tokio::task::spawn_blocking(move || -> Result<Sealed, String> {
+        match source {
+            UploadSource::Bytes(bytes) => {
+                let mut out = Vec::with_capacity(lan::stream_len(bytes.len() as u64) as usize);
+                lan::write_stream(&mut bytes.as_slice(), &mut out, &key, &topic, &id, bytes.len() as u64)
+                    .map_err(|e| format!("encrypt failed: {e}"))?;
+                Ok(Sealed::Memory(out))
+            }
+            UploadSource::File(path) => {
+                let tmp = std::env::temp_dir().join(format!("hoff-up-{id}.enc"));
+                let result = (|| -> std::io::Result<()> {
+                    let mut src = std::io::BufReader::with_capacity(256 * 1024, std::fs::File::open(&path)?);
+                    let mut dst = std::io::BufWriter::with_capacity(256 * 1024, std::fs::File::create(&tmp)?);
+                    lan::write_stream(&mut src, &mut dst, &key, &topic, &id, size)?;
+                    dst.into_inner().map_err(|e| e.into_error())?.sync_all()
+                })();
+                match result {
+                    Ok(()) => Ok(Sealed::Temp(tmp)),
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&tmp);
+                        Err(format!("failed to read file: {e}"))
+                    }
+                }
+            }
+        }
     })
     .await
+    .map_err(|e| format!("encrypt task failed: {e}"))??;
+
+    // ~4 MB/s worst case upstream, at least 90 s.
+    let timeout = Duration::from_secs((wire_len / (4 << 20)).max(90));
+    let result = send_with_retry("upload", || {
+        let body = match &sealed {
+            Sealed::Memory(bytes) => reqwest::Body::from(bytes.clone()),
+            Sealed::Temp(path) => reqwest::Body::from(tokio::fs::File::from_std(
+                std::fs::File::open(path).map_err(|e| format!("failed to reopen upload: {e}"))?,
+            )),
+        };
+        Ok(pairing.authorize(
+            state
+                .http_client
+                .put(pairing.endpoint())
+                .timeout(timeout)
+                .header("Filename", "hoff.bin")
+                .header("Message", message.clone())
+                .header(reqwest::header::CONTENT_LENGTH, wire_len)
+                .body(body),
+        ))
+    })
+    .await;
+    if let Sealed::Temp(path) = &sealed {
+        let _ = std::fs::remove_file(path);
+    }
+    result
+}
+
+/// Asks the relay how large a file may be and how long it keeps files (ntfy `GET /v1/account` →
+/// `limits.attachment_file_size`, `limits.attachment_expiry_duration`). These are the server's
+/// settings; the app only reports them.
+pub async fn refresh_relay_limit(state: &DaemonState) {
+    let pairing = state.pairing();
+    let url = format!("{}/v1/account", pairing.server);
+    let limits = async {
+        let resp = pairing
+            .authorize(state.http_client.get(&url).timeout(Duration::from_secs(10)))
+            .send()
+            .await
+            .ok()?;
+        let json: serde_json::Value = resp.json().await.ok()?;
+        let limits = json.get("limits")?;
+        Some((
+            limits.get("attachment_file_size").and_then(|v| v.as_u64()).unwrap_or(0),
+            limits.get("attachment_expiry_duration").and_then(|v| v.as_u64()).unwrap_or(0),
+        ))
+    }
+    .await
+    .unwrap_or((0, 0));
+    state.relay_file_limit.store(limits.0, Ordering::Relaxed);
+    state.relay_retention_secs.store(limits.1, Ordering::Relaxed);
+    hlog!(
+        "relay limits: files {}, kept {}",
+        if limits.0 > 0 { format_bytes(limits.0) } else { "unknown".to_string() },
+        format_duration(limits.1)
+    );
+}
+
+/// Checks that `server` (+ `token`) is a working relay for `topic`: it must answer a poll.
+pub async fn probe_relay(client: &Client, server: &str, token: Option<&str>, topic: &str) -> Result<(), String> {
+    let mut req = client.get(format!("{server}/{topic}/json?poll=1&since=1m")).timeout(Duration::from_secs(10));
+    if let Some(t) = token {
+        req = req.bearer_auth(t);
+    }
+    let resp = req.send().await.map_err(|e| format!("couldn't reach the server: {e}"))?;
+    match resp.status().as_u16() {
+        200..=299 => Ok(()),
+        401 | 403 => Err("the server refused access; check the access token".to_string()),
+        404 => Err("that address doesn't look like an ntfy server".to_string()),
+        code => Err(format!("the server answered {code}")),
+    }
 }
 
 fn attachment_meta(name: &str, mime: &str, size: u64) -> Option<FileMeta> {
@@ -461,11 +625,35 @@ pub fn guess_mime(name: &str) -> &'static str {
         "gif" => "image/gif",
         "webp" => "image/webp",
         "heic" => "image/heic",
+        "avif" => "image/avif",
+        "svg" => "image/svg+xml",
         "pdf" => "application/pdf",
         "txt" | "md" | "log" => "text/plain",
-        "mp4" => "video/mp4",
+        "csv" => "text/csv",
+        "json" => "application/json",
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "mkv" => "video/x-matroska",
+        "webm" => "video/webm",
         "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "wav" => "audio/wav",
+        "ogg" | "opus" => "audio/ogg",
+        "flac" => "audio/flac",
         "zip" => "application/zip",
+        "7z" => "application/x-7z-compressed",
+        "rar" => "application/vnd.rar",
+        "gz" | "tgz" => "application/gzip",
+        "tar" => "application/x-tar",
+        // Without this Android won't offer the package installer for a received APK.
+        "apk" => "application/vnd.android.package-archive",
+        "epub" => "application/epub+zip",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         _ => "application/octet-stream",
     }
 }
@@ -495,13 +683,13 @@ pub async fn send_classified_text(
         hlog!("sent text id={} kind={kind} via=ntfy", env.id);
     } else {
         // Too big for an inline ntfy message: ship the text as a sealed attachment.
-        let bytes = payload.as_bytes();
+        let bytes = payload.as_bytes().to_vec();
         let env = state.new_envelope(
             "text_handoff",
             String::new(),
             attachment_meta("text.txt", "text/plain", bytes.len() as u64),
         );
-        put_sealed_attachment(state, &pairing, &env, bytes)
+        put_stream_attachment(state, &pairing, &env, UploadSource::Bytes(bytes))
             .await
             .inspect_err(|err| hlog!("send long text id={} failed: {err}", env.id))?;
         hlog!("sent long text id={} via=ntfy-attachment", env.id);
@@ -547,7 +735,9 @@ pub async fn send_image_handoff(
         summary.clone(),
         attachment_meta(&filename, "image/png", png_bytes.len() as u64),
     );
-    put_sealed_attachment(state, &pairing, &env, &png_bytes).await?;
+    put_stream_attachment(state, &pairing, &env, UploadSource::Bytes(png_bytes))
+        .await
+        .map_err(|e| if e == RELAY_TOO_LARGE { format!("image is {}", too_large_message(state)) } else { e })?;
 
     record_and_emit(app, state, "image_handoff", "IMAGE", &summary, "outbound", None, None)
 }
@@ -651,25 +841,34 @@ pub async fn send_file_handoff(
     let tag = if kind == "image_handoff" { "IMAGE" } else { "FILE" };
     let pairing = state.pairing();
 
-    if file_size <= NTFY_FILE_LIMIT_BYTES {
-        let bytes = tokio::task::spawn_blocking(move || std::fs::read(&path))
-            .await
-            .map_err(|err| format!("read task failed: {err}"))?
-            .map_err(|err| format!("failed to read file bytes: {err}"))?;
-
-        let summary = format!("{file_name} ({size_label})");
-        let env = state.new_envelope(
-            kind,
-            summary.clone(),
-            attachment_meta(&file_name, mime, bytes.len() as u64),
-        );
-        put_sealed_attachment(state, &pairing, &env, &bytes).await?;
-
-        record_and_emit(app, state, kind, tag, &summary, "outbound", None, None)?;
-        return Ok(summary);
+    if file_size > lan::MAX_STREAM_FILE_BYTES {
+        return Err(format!("files over {} can't be sent", format_bytes(lan::MAX_STREAM_FILE_BYTES)));
     }
 
-    // Files > 14 MB: offered as an encrypted stream on the LAN server (PROTOCOL.md §4 "LAN pull").
+    // Through the relay first; it is the only path that works from anywhere.
+    let summary = format!("{file_name} ({size_label})");
+    let env = state.new_envelope(kind, summary.clone(), attachment_meta(&file_name, mime, file_size));
+    match put_stream_attachment(state, &pairing, &env, UploadSource::File(path.clone())).await {
+        Ok(()) => {
+            hlog!("sent file id={} size={file_size} via=relay", env.id);
+            record_and_emit(app, state, kind, tag, &summary, "outbound", None, None)?;
+            note_retention(app, state);
+            return Ok(summary);
+        }
+        Err(err) if err == RELAY_TOO_LARGE && state.lan.enabled() => {
+            hlog!("file id={} too large for the relay, offering over Wi-Fi direct", env.id);
+        }
+        Err(err) if err == RELAY_TOO_LARGE => {
+            return Err(format!("file is {}", too_large_message(state)));
+        }
+        Err(err) => {
+            hlog!("send file id={} failed: {err}", env.id);
+            return Err(err);
+        }
+    }
+
+    // Too big for the relay, Wi-Fi direct on: offered as an encrypted stream on the LAN server
+    // (PROTOCOL.md §4 "LAN pull").
     // The phone fetches it from the URL inside the sealed envelope and decrypts it chunk by chunk.
     let mut env = state.new_envelope(
         kind,
@@ -789,7 +988,7 @@ struct NtfyEvent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Inbound {
     env: Envelope,
-    /// ntfy-hosted sealed blob, present iff `env.file.via == "attachment"`.
+    /// Relay-hosted encrypted stream on our own server, present iff `env.file.via == "attachment"`.
     attachment_url: Option<String>,
     /// Already decrypted to disk (LAN stream).
     saved_path: Option<PathBuf>,
@@ -887,11 +1086,12 @@ fn parse_inbound_line(raw_line: &str, pairing: &Pairing, own_id: &str, now: u64)
                 hlog!("ntfy drop id={}: attachment envelope without attachment", env.id);
                 return None;
             };
-            if !is_safe_http_url(&url) || file.size > NTFY_FILE_LIMIT_BYTES {
-                hlog!("ntfy drop id={}: unsafe attachment url or size", env.id);
+            let max = if env.kind == "text_handoff" { MAX_TEXT_BYTES as u64 } else { lan::MAX_STREAM_FILE_BYTES };
+            let Some(url) = pairing.attachment_url(&url).filter(|_| file.size <= max) else {
+                hlog!("ntfy drop id={}: odd attachment url or size", env.id);
                 return None;
-            }
-            attachment_url = Some(url.trim().to_string());
+            };
+            attachment_url = Some(url);
         }
         // "lan" is desktop -> phone only, so the PC never accepts it; "stream" is LAN-only.
         Some(file) => {
@@ -903,20 +1103,16 @@ fn parse_inbound_line(raw_line: &str, pairing: &Pairing, own_id: &str, now: u64)
     Some(Inbound { env, attachment_url, saved_path: None })
 }
 
-async fn download_and_open(
-    state: &DaemonState,
-    pairing: &Pairing,
-    url: &str,
-    env: &Envelope,
-    max_plain_bytes: u64,
-) -> Result<Vec<u8>, String> {
-    // Retry while ntfy rate-limits (429): dropping a file the phone already uploaded would lose it.
+/// GETs an attachment from our relay (auth + 429 retry) and checks its length against the stream
+/// announced for `size` plaintext bytes.
+async fn get_attachment(state: &DaemonState, pairing: &Pairing, url: &str, size: u64) -> Result<reqwest::Response, String> {
+    let wire_len = lan::stream_len(size);
+    let timeout = Duration::from_secs((wire_len / (2 << 20)).max(90));
+    // Retry while the relay rate-limits (429): dropping a file the phone already uploaded would lose it.
     let mut attempt = 0;
     let resp = loop {
-        let resp = state
-            .http_client
-            .get(url)
-            .timeout(Duration::from_secs(90))
+        let resp = pairing
+            .authorize(state.http_client.get(url).timeout(timeout))
             .send()
             .await
             .map_err(|err| format!("attachment download failed: {err}"))?;
@@ -933,19 +1129,69 @@ async fn download_and_open(
     if !resp.status().is_success() {
         return Err(format!("attachment download returned {}", resp.status()));
     }
-    let max_sealed = max_plain_bytes + (crypto::NONCE_LEN + crypto::TAG_LEN) as u64;
-    if resp.content_length().is_some_and(|len| len > max_sealed) {
-        return Err("attachment larger than announced".to_string());
+    if resp.content_length().is_some_and(|len| len != wire_len) {
+        return Err("attachment size doesn't match the envelope".to_string());
     }
-    let sealed = resp
-        .bytes()
-        .await
-        .map_err(|err| format!("attachment read failed: {err}"))?;
-    if sealed.len() as u64 > max_sealed {
-        return Err("attachment larger than announced".to_string());
+    Ok(resp)
+}
+
+/// Downloads and decrypts a small attachment (long text) into memory.
+async fn download_small(state: &DaemonState, pairing: &Pairing, url: &str, env: &Envelope, size: u64) -> Result<Vec<u8>, String> {
+    let resp = get_attachment(state, pairing, url, size).await?;
+    let sealed = resp.bytes().await.map_err(|err| format!("attachment read failed: {err}"))?;
+    if sealed.len() as u64 != lan::stream_len(size) {
+        return Err("attachment size doesn't match the envelope".to_string());
     }
-    crypto::open(&pairing.key, &crypto::file_aad(&pairing.topic, &env.id), &sealed)
-        .ok_or_else(|| "attachment failed to decrypt".to_string())
+    let mut out = Vec::with_capacity(size as usize);
+    lan::read_stream(&mut sealed.as_ref(), &mut out, &pairing.key, &pairing.topic, &env.id, size)?;
+    Ok(out)
+}
+
+/// Streams an attachment to a temp file, then decrypts it into the downloads folder.
+async fn download_file(
+    state: &DaemonState,
+    pairing: &Pairing,
+    url: &str,
+    env: &Envelope,
+    file: &FileMeta,
+) -> Result<PathBuf, String> {
+    use tokio::io::AsyncWriteExt;
+    let wire_len = lan::stream_len(file.size);
+    let mut resp = get_attachment(state, pairing, url, file.size).await?;
+    let tmp = std::env::temp_dir().join(format!("hoff-down-{}.enc", env.id));
+    let fetched = async {
+        let mut out = tokio::fs::File::create(&tmp).await.map_err(|e| format!("temp file: {e}"))?;
+        let mut got = 0u64;
+        while let Some(chunk) = resp.chunk().await.map_err(|e| format!("attachment read failed: {e}"))? {
+            got += chunk.len() as u64;
+            if got > wire_len {
+                return Err("attachment larger than announced".to_string());
+            }
+            out.write_all(&chunk).await.map_err(|e| format!("temp write: {e}"))?;
+        }
+        out.flush().await.map_err(|e| format!("temp write: {e}"))?;
+        if got != wire_len {
+            return Err("attachment truncated".to_string());
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(err) = fetched {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(err);
+    }
+
+    let (dir, name, key, topic, id, size) =
+        (state.downloads_dir.clone(), file.name.clone(), pairing.key, pairing.topic.clone(), env.id.clone(), file.size);
+    let tmp2 = tmp.clone();
+    let saved = tokio::task::spawn_blocking(move || {
+        let mut src = std::io::BufReader::with_capacity(256 * 1024, std::fs::File::open(&tmp2).map_err(|e| e.to_string())?);
+        lan::receive_to_downloads(&mut src, &dir, &name, |src, dst| lan::read_stream(src, dst, &key, &topic, &id, size))
+    })
+    .await
+    .map_err(|e| format!("decrypt task failed: {e}"));
+    let _ = tokio::fs::remove_file(&tmp).await;
+    saved?
 }
 
 pub(crate) fn unique_download_path(dir: &Path, name: &str) -> PathBuf {
@@ -1008,7 +1254,8 @@ async fn deliver_inbound(app: AppHandle, state: Arc<DaemonState>, pairing: Pairi
             action_path = saved_path.map(|p| p.to_string_lossy().into_owned());
         }
         ("text_handoff", Some(_), Some(url)) => {
-            match download_and_open(&state, &pairing, url, &env, MAX_TEXT_BYTES as u64).await {
+            let size = env.file.as_ref().map_or(0, |f| f.size);
+            match download_small(&state, &pairing, url, &env, size).await {
                 Ok(bytes) => payload = sanitize_text_limited(&String::from_utf8_lossy(&bytes), MAX_TEXT_BYTES),
                 Err(err) => {
                     crate::hlog!("long text handoff dropped: {err}");
@@ -1020,34 +1267,18 @@ async fn deliver_inbound(app: AppHandle, state: Arc<DaemonState>, pairing: Pairi
             }
         }
         (_, Some(file), Some(url)) => {
-            let bytes = match download_and_open(&state, &pairing, url, &env, file.size).await {
-                Ok(bytes) => bytes,
-                Err(err) => {
-                    crate::hlog!("inbound file dropped: {err}");
-                    emit_local_status(&app, "couldn't decrypt incoming file");
-                    return;
-                }
-            };
-            let dir = state.downloads_dir.clone();
-            let name = file.name.clone();
-            let saved = tokio::task::spawn_blocking(move || -> std::io::Result<PathBuf> {
-                std::fs::create_dir_all(&dir)?;
-                let target = unique_download_path(&dir, &name);
-                std::fs::write(&target, bytes)?;
-                Ok(target)
-            })
-            .await;
+            let saved = download_file(&state, &pairing, url, &env, file).await;
             match saved {
-                Ok(Ok(path)) => {
+                Ok(path) => {
                     hlog!("saved id={} -> {}", env.id, path.display());
                     if payload.is_empty() {
                         payload = file.name.clone();
                     }
                     action_path = Some(path.to_string_lossy().into_owned());
                 }
-                other => {
-                    hlog!("save failed id={}: {:?}", env.id, other.map(|r| r.map_err(|e| e.to_string())));
-                    emit_local_status(&app, "couldn't save incoming file");
+                Err(err) => {
+                    hlog!("inbound file dropped id={}: {err}", env.id);
+                    emit_local_status(&app, "couldn't receive incoming file");
                     return;
                 }
             }
@@ -1079,7 +1310,7 @@ pub(crate) async fn deliver_direct(
     deliver_inbound(app, state, pairing, Inbound { env, attachment_url: None, saved_path }).await;
 }
 
-/// Streams `ntfy.sh` JSON events in real time; every message must be a valid `hoff1` envelope.
+/// Streams the relay's JSON events in real time; every message must be a valid `hoff1` envelope.
 pub fn spawn_ntfy_receiver(app_handle: AppHandle, state: Arc<DaemonState>) {
     tauri::async_runtime::spawn(async move {
         let mut last_event_time: Option<u64> = None;
@@ -1108,9 +1339,12 @@ pub fn spawn_ntfy_receiver(app_handle: AppHandle, state: Arc<DaemonState>) {
                 None => format!("{endpoint}/json?since=30s"),
             };
 
+            if state.relay_file_limit.load(Ordering::Relaxed) == 0 {
+                refresh_relay_limit(&state).await;
+            }
             match tokio::time::timeout(
                 Duration::from_secs(12),
-                state.http_client.get(&stream_url).send(),
+                pairing.authorize(state.http_client.get(&stream_url)).send(),
             )
             .await
             {
@@ -1373,6 +1607,8 @@ mod tests {
         Pairing {
             topic: "hoff_abcdefghijklmnopqrstuvwxyz".to_string(),
             key: [9u8; 32],
+            server: crate::pairing::DEFAULT_SERVER.to_string(),
+            token: None,
         }
     }
 
@@ -1471,7 +1707,9 @@ mod tests {
     #[test]
     fn guesses_common_mime_types() {
         assert_eq!(guess_mime("a.PNG"), "image/png");
-        assert_eq!(guess_mime("a.tar.gz"), "application/octet-stream");
+        assert_eq!(guess_mime("a.tar.gz"), "application/gzip");
+        assert_eq!(guess_mime("hoff-local-arm64.apk"), "application/vnd.android.package-archive");
+        assert_eq!(guess_mime("notes.unknownext"), "application/octet-stream");
     }
 
     #[test]

@@ -59,7 +59,33 @@ class HoffSyncModule(private val reactContext: ReactApplicationContext) :
     promise.resolve(Arguments.createMap().apply {
       putBoolean("paired", p != null)
       putString("deviceName", p?.deviceName)
+      // Host only (no token): shown as "via <server>" in settings.
+      putString("server", p?.let { android.net.Uri.parse(it.server).host })
+      putBoolean("customServer", p?.isDefaultServer == false)
+      putBoolean("lanEnabled", HoffLan.isEnabled(reactContext))
     })
+  }
+
+  /** Relay host, mode and the server's own limits (cached; [refresh] asks the server again). */
+  @ReactMethod
+  fun getRelayInfo(refresh: Boolean, promise: Promise) = async(promise, "RELAY_INFO_ERROR") {
+    val pairing = requirePairing()
+    val info = HoffRelay.relayInfo(reactContext, pairing, refresh)
+    Arguments.createMap().apply {
+      putString("host", pairing.host)
+      putBoolean("customServer", !pairing.isDefaultServer)
+      putBoolean("hasToken", pairing.token != null)
+      putDouble("fileLimit", (info.fileLimit ?: 0L).toDouble())
+      putDouble("retentionSecs", (info.retentionSecs ?: 0L).toDouble())
+      putBoolean("lanEnabled", HoffLan.isEnabled(reactContext))
+    }
+  }
+
+  /** The "Wi-Fi direct" setting: try the PC on the local network before the relay. */
+  @ReactMethod
+  fun setLanEnabled(enabled: Boolean, promise: Promise) {
+    HoffLan.setEnabled(reactContext, enabled)
+    promise.resolve(enabled)
   }
 
   /** Validates and stores a `hoff://pair?...` URI from the QR code / pasted code. */
@@ -71,7 +97,7 @@ class HoffSyncModule(private val reactContext: ReactApplicationContext) :
       return
     }
     try {
-      if (HoffPairing.load(reactContext) != p) HoffRelay.clearSent(reactContext)
+      if (!p.sameSecret(HoffPairing.load(reactContext))) HoffRelay.clearSent(reactContext)
       HoffPairing.save(reactContext, p)
       if (isServiceRunning()) sendServiceIntent(HoffSyncService.ACTION_RELOAD_PAIRING)
       sayHello(p)
@@ -155,7 +181,7 @@ class HoffSyncModule(private val reactContext: ReactApplicationContext) :
       val file = env.file ?: throw HoffRelay.RelayException("Item has no file")
       val saved = HoffRelay.saveFile(reactContext, pairing, env, attachmentUrl.ifEmpty { null })
       try {
-        reactContext.startActivity(HoffRelay.viewIntent(saved, file.mime))
+        reactContext.startActivity(HoffRelay.viewIntent(saved, HoffRelay.effectiveMime(file.name, file.mime)))
       } catch (_: Exception) {
         // No app can open this type; it's still saved in Downloads/hoff.
       }

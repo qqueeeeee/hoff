@@ -30,6 +30,7 @@ import {
   useSafeAreaInsets,
 } from "react-native-safe-area-context";
 import { BigHandoffBanner } from "./src/components/BigHandoffBanner";
+import { SettingsSheet } from "./src/components/SettingsSheet";
 import { Glass } from "./src/components/Glass";
 import { DynamicPillToast } from "./src/components/DynamicPillToast";
 import { OnboardingFlow } from "./src/components/OnboardingFlow";
@@ -108,6 +109,10 @@ function HoffMobileScreen() {
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [themeId, setThemeId] = useState<ThemeId>("aurora");
   const [pairedDeviceName, setPairedDeviceName] = useState<string | null>(null);
+  const [relayHost, setRelayHost] = useState<string | null>(null);
+  const [showSettings, setShowSettings] = useState(false);
+  /** Files being downloaded right now (by item id). */
+  const [downloading, setDownloading] = useState<ReadonlySet<string>>(new Set());
 
   const [items, setItems] = useState<MobileHandoffItem[]>([]);
   const [refreshing, setRefreshing] = useState(false);
@@ -168,6 +173,7 @@ function HoffMobileScreen() {
           setThemeId(savedTheme as ThemeId);
         }
         setPairedDeviceName(pairing.paired ? (pairing.deviceName ?? "PC") : null);
+        setRelayHost(pairing.customServer ? (pairing.server ?? null) : null);
         setShowOnboarding(!welcomed);
       } finally {
         setReady(true);
@@ -317,8 +323,18 @@ function HoffMobileScreen() {
     const seenMs = syncStatus.linkSeenMs ?? 0;
     if (!seenMs) return { color: "#e2c98f", label: `${pc} · waiting for PC to answer` };
     const seen = formatRelativeTime(Math.floor(seenMs / 1000));
-    return { color: theme.dot, label: `Linked · ${pc} · seen ${seen === "now" ? "just now" : `${seen} ago`}` };
-  }, [pairedDeviceName, syncStatus, theme.dot]);
+    const via = relayHost ? ` · via ${relayHost}` : "";
+    return { color: theme.dot, label: `Linked · ${pc} · seen ${seen === "now" ? "just now" : `${seen} ago`}${via}` };
+  }, [pairedDeviceName, syncStatus, theme.dot, relayHost]);
+
+  const handleUnpaired = useCallback(() => {
+    knownIds.current.clear();
+    previewsRequested.current.clear();
+    setItems([]);
+    setPairedDeviceName(null);
+    setRelayHost(null);
+    showPill("HOFF", "Unpaired · scan your PC's code to pair again");
+  }, [showPill]);
 
   const handleSelectTheme = async (id: ThemeId) => {
     setThemeId(id);
@@ -334,6 +350,7 @@ function HoffMobileScreen() {
       lastPollSecRef.current = null;
       setItems([]);
       setPairedDeviceName(deviceName);
+      void getPairingState().then((p) => setRelayHost(p.customServer ? (p.server ?? null) : null));
       showPill("PAIRED", `Paired with ${deviceName} · encrypted`);
     },
     [showPill],
@@ -486,18 +503,33 @@ function HoffMobileScreen() {
           showPill("FILE", item.payload);
           return;
         }
-        showPill("DOWNLOADING", item.fileName ?? "Fetching file...");
+        if (downloading.has(item.id)) return;
+        const setState = (patch: Partial<MobileHandoffItem>) =>
+          setItems((prev) => prev.map((i) => (i.id === item.id ? { ...i, ...patch } : i)));
+        const already = item.downloadState === "saved";
+        setDownloading((prev) => new Set(prev).add(item.id));
+        if (!already) showPill("DOWNLOADING", item.fileName ?? "Fetching file...");
         try {
+          // Saved before and still there: native just opens it again.
           await downloadAndOpen(item);
-          showPill("SAVED", `Downloads/hoff/${item.fileName ?? ""}`);
+          setState({ downloadState: "saved", downloadError: undefined });
+          if (!already) showPill("SAVED", `Downloads/hoff/${item.fileName ?? ""}`);
         } catch (e) {
-          showPill("ERROR", e instanceof Error ? e.message : "Download failed");
+          const message = e instanceof Error ? e.message : "Download failed";
+          setState({ downloadState: "failed", downloadError: message });
+          showPill("ERROR", message);
+        } finally {
+          setDownloading((prev) => {
+            const next = new Set(prev);
+            next.delete(item.id);
+            return next;
+          });
         }
         return;
       }
       await handleCopyItem(item);
     },
-    [handleCopyItem, showPill],
+    [handleCopyItem, showPill, downloading],
   );
 
   useEffect(() => {
@@ -544,6 +576,22 @@ function HoffMobileScreen() {
         }}
         onDismiss={() => setBannerItem(null)}
       />
+      <SettingsSheet
+        visible={showSettings}
+        onClose={() => setShowSettings(false)}
+        pairedDeviceName={pairedDeviceName}
+        syncStatus={syncStatus}
+        accent={theme.dot}
+        onRepair={() => setShowOnboarding(true)}
+        onUnpaired={handleUnpaired}
+        onLanChanged={(on) =>
+          showPill(
+            "WI-FI",
+            on ? "Wi-Fi direct on · straight to your PC at home" : "Wi-Fi direct off · everything goes through your relay",
+          )
+        }
+        onStatusChanged={() => void refreshSyncStatus()}
+      />
       <DynamicPillToast
         visible={toast.visible}
         tag={toast.tag}
@@ -578,8 +626,12 @@ function HoffMobileScreen() {
               <View style={styles.brandRing} />
               <Text style={styles.brandTitle}>hoff</Text>
             </View>
-            <Pressable onPress={() => setShowOnboarding(true)} style={styles.tourBtn} hitSlop={8}>
-              <Text style={styles.tourBtnText}>Setup</Text>
+            <Pressable
+              onPress={() => (isRelaySupported ? setShowSettings(true) : setShowOnboarding(true))}
+              style={styles.tourBtn}
+              hitSlop={8}
+            >
+              <Text style={styles.tourBtnText}>{isRelaySupported ? "Settings" : "Setup"}</Text>
             </Pressable>
           </View>
           <Pressable
@@ -713,9 +765,7 @@ function HoffMobileScreen() {
                 )}
 
                 {!item.fromSelf && (item.kind === "file_handoff" || item.kind === "image_handoff") && (
-                  <Text style={styles.itemHint}>
-                    {item.kind === "image_handoff" ? "Tap to view" : "Tap to save to Downloads"}
-                  </Text>
+                  <FileHint item={item} busy={downloading.has(item.id)} accent={theme.dot} />
                 )}
               </Pressable>
             )}
@@ -839,6 +889,30 @@ export default function App() {
         <HoffMobileScreen />
       </AppErrorBoundary>
     </SafeAreaProvider>
+  );
+}
+
+/** Download state of a received file: not yet, in progress, saved (tap opens it), or failed (why + retry). */
+function FileHint({ item, busy, accent }: { item: MobileHandoffItem; busy: boolean; accent: string }) {
+  if (busy) {
+    return <Text style={styles.itemHint}>{item.downloadState === "saved" ? "Opening…" : "Downloading…"}</Text>;
+  }
+  if (item.downloadState === "saved") {
+    return (
+      <Text style={[styles.itemHint, { color: accent }]}>
+        ✓ Saved to Downloads/hoff · tap to open
+      </Text>
+    );
+  }
+  if (item.downloadState === "failed") {
+    return (
+      <Text style={[styles.itemHint, { color: PALETTE.red }]} numberOfLines={3}>
+        Couldn't download: {item.downloadError ?? "unknown error"} · tap to retry
+      </Text>
+    );
+  }
+  return (
+    <Text style={styles.itemHint}>{item.kind === "image_handoff" ? "Tap to view" : "Tap to save to Downloads"}</Text>
   );
 }
 

@@ -20,6 +20,13 @@ interface PairingInfo {
   uri: string;
   qrSvg: string;
   deviceName: string;
+  server: string;
+  customServer: boolean;
+  hasToken: boolean;
+  /** Largest file the relay takes, bytes (0 = unknown). */
+  relayLimit: number;
+  /** How long the relay keeps files, seconds (0 = unknown). */
+  relayRetentionSecs: number;
 }
 
 interface DashboardSnapshot {
@@ -33,6 +40,8 @@ interface DashboardSnapshot {
   pairedDeviceName: string;
   /** `ip:port` of the direct LAN server, or null if it couldn't start. */
   lanAddress: string | null;
+  /** The "Wi-Fi direct" setting. */
+  lanEnabled: boolean;
   /** The phone last heard from on this pairing (its `hello` or any message). */
   linkedPeer: { name: string; lastSeenMs: number } | null;
   /** Windows calls this network Public: the firewall may block Wi-Fi direct. */
@@ -119,6 +128,19 @@ const btnToggleReceive = document.getElementById("btn-toggle-receive");
 const receiveKnob = document.getElementById("receive-knob");
 const btnToggleAutocopy = document.getElementById("btn-toggle-autocopy");
 const autocopyKnob = document.getElementById("autocopy-knob");
+const btnToggleLan = document.getElementById("btn-toggle-lan");
+const lanKnob = document.getElementById("lan-knob");
+const relaySummaryEl = document.getElementById("relay-summary");
+const relayModeEl = document.getElementById("relay-mode");
+/** Self-hosting guide (server/README.md in the repo). */
+const SELF_HOST_GUIDE_URL = "https://github.com/qqueeeeee/hoff/blob/main/server/README.md";
+const btnRelayEdit = document.getElementById("btn-relay-edit");
+const relayForm = document.getElementById("relay-form") as HTMLFormElement | null;
+const relayServerInput = document.getElementById("relay-server") as HTMLInputElement | null;
+const relayTokenInput = document.getElementById("relay-token") as HTMLInputElement | null;
+const relayFeedbackEl = document.getElementById("relay-feedback");
+const btnRelayDefault = document.getElementById("btn-relay-default");
+const btnRelaySave = document.getElementById("btn-relay-save");
 const btnReplayOnboarding = document.getElementById("btn-replay-onboarding");
 const shortcutPresetsEl = document.getElementById("shortcut-presets");
 const shortcutFeedbackEl = document.getElementById("shortcut-feedback");
@@ -140,6 +162,7 @@ let youtubeEnabled = true;
 let receiveEnabled = true;
 let receiveConnected = false;
 let autoCopyInbound = true;
+let lanEnabled = false;
 let pairing: PairingInfo | null = null;
 let resetArmedTimer: number | undefined;
 let historyItems: HandoffRecord[] = [];
@@ -282,6 +305,7 @@ function renderDaemonStatus(): void {
     autoCopyInbound,
     theme.dot,
   );
+  applySwitchVisual(btnToggleLan, lanKnob, lanEnabled, theme.dot);
 
   if (actionYtPill) {
     actionYtPill.textContent = youtubeEnabled ? "Enabled" : "Paused";
@@ -394,8 +418,8 @@ function renderLink(): void {
       linkPingEl.style.backgroundColor = color;
     }
   };
-  const transport = !lanAddress
-    ? "relay only"
+  const transport = !lanEnabled || !lanAddress
+    ? `via ${relayHost()}`
     : networkPublic
       ? "relay only · this Wi-Fi is set to Public"
       : `Wi-Fi direct on ${lanAddress.split(":")[0]}`;
@@ -414,7 +438,7 @@ function renderLink(): void {
   if (btnLinkAction) {
     // Offer the one fix the user can make: switch the network to Private.
     btnLinkAction.textContent = "Fix Wi-Fi";
-    btnLinkAction.classList.toggle("hidden", !networkPublic);
+    btnLinkAction.classList.toggle("hidden", !(lanEnabled && networkPublic));
   }
   if (linkTitleEl) linkTitleEl.textContent = linkedPeer.name || "Phone";
   const seen = formatAgo(linkedPeer.lastSeenMs);
@@ -585,6 +609,83 @@ function renderPairing(): void {
 async function loadPairing(): Promise<void> {
   pairing = await invoke<PairingInfo>("get_pairing");
   renderPairing();
+  renderRelay();
+}
+
+function formatSize(bytes: number): string {
+  if (bytes >= 1 << 30) return `${+(bytes / (1 << 30)).toFixed(1)} GB`;
+  if (bytes >= 1 << 20) return `${Math.round(bytes / (1 << 20))} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+function relayHost(): string {
+  if (!pairing) return "relay";
+  try {
+    return new URL(pairing.server).host;
+  } catch {
+    return pairing.server;
+  }
+}
+
+function formatDuration(secs: number): string {
+  if (secs >= 2 * 86400) return `${Math.floor(secs / 86400)} days`;
+  if (secs >= 3600) return `${Math.round(secs / 3600)} h`;
+  return `${Math.max(1, Math.round(secs / 60))} min`;
+}
+
+/**
+ * Two modes, same code: the public relay (no setup; text, links, screenshots, small files) or your
+ * own server (files up to its limit). Limits and retention are the server's settings, read from it.
+ */
+function renderRelay(): void {
+  if (!pairing) return;
+  const parts = [relayHost(), pairing.customServer ? (pairing.hasToken ? "private" : "your server") : "public"];
+  if (pairing.relayLimit > 0) parts.push(`files up to ${formatSize(pairing.relayLimit)}`);
+  if (relaySummaryEl) relaySummaryEl.textContent = parts.join(" · ");
+  if (relayModeEl) {
+    const kept = pairing.relayRetentionSecs > 0 ? formatDuration(pairing.relayRetentionSecs) : null;
+    relayModeEl.replaceChildren();
+    if (pairing.customServer) {
+      relayModeEl.textContent = kept
+        ? `Files wait on your server, encrypted, and are deleted after ${kept}. Change that in the server's settings.`
+        : "Files wait on your server, encrypted, until the server deletes them.";
+    } else {
+      relayModeEl.append("Public relay: text, links, screenshots and small files. For big files, ");
+      const link = document.createElement("button");
+      link.type = "button";
+      link.className = "underline decoration-white/25 underline-offset-2 hover:text-[#edebe5] cursor-pointer";
+      link.textContent = "run your own server";
+      link.addEventListener("click", () => void invoke("open_external_url", { url: SELF_HOST_GUIDE_URL }));
+      relayModeEl.append(link, ".");
+    }
+  }
+  if (btnRelayEdit) btnRelayEdit.textContent = pairing.customServer ? "Change" : "Use my own";
+  btnRelayDefault?.classList.toggle("hidden", !pairing.customServer);
+}
+
+async function saveRelay(server: string, token: string): Promise<void> {
+  if (relayFeedbackEl) {
+    relayFeedbackEl.textContent = "Checking the server…";
+    relayFeedbackEl.style.color = "#a3a199";
+  }
+  btnRelaySave?.setAttribute("disabled", "true");
+  try {
+    pairing = await invoke<PairingInfo>("set_relay_server", { server, token });
+    renderPairing();
+    renderRelay();
+    relayForm?.classList.add("hidden");
+    if (relayTokenInput) relayTokenInput.value = "";
+    // The phone only learns the new address from the QR code.
+    document.getElementById("pair-panel")?.classList.remove("hidden");
+    if (relaySummaryEl) relaySummaryEl.textContent += " · re-scan the code on your phone";
+  } catch (err) {
+    if (relayFeedbackEl) {
+      relayFeedbackEl.textContent = String(err);
+      relayFeedbackEl.style.color = "#e8b4a8";
+    }
+  } finally {
+    btnRelaySave?.removeAttribute("disabled");
+  }
 }
 
 async function resetPairing(button: HTMLElement): Promise<void> {
@@ -895,8 +996,9 @@ async function init(): Promise<void> {
 
   linkedPeer = snapshot.linkedPeer ?? null;
   lanAddress = snapshot.lanAddress;
+  lanEnabled = Boolean(snapshot.lanEnabled);
   networkPublic = Boolean(snapshot.networkPublic);
-  renderLink();
+  renderDaemonStatus();
   if (overviewTopicEl) overviewTopicEl.textContent = "end-to-end encrypted";
   btnLinkAction?.addEventListener("click", () => {
     if (linkedPeer && networkPublic) {
@@ -1002,6 +1104,28 @@ async function init(): Promise<void> {
     renderDaemonStatus();
     await invoke("set_auto_copy_inbound", { enabled: autoCopyInbound });
   });
+  btnToggleLan?.addEventListener("click", async () => {
+    lanEnabled = !lanEnabled;
+    renderDaemonStatus();
+    await invoke("set_lan_enabled", { enabled: lanEnabled });
+  });
+  btnRelayEdit?.addEventListener("click", () => {
+    const hidden = relayForm?.classList.toggle("hidden");
+    if (!hidden && relayServerInput) {
+      relayServerInput.value = pairing?.customServer ? pairing.server : "";
+      relayServerInput.focus();
+    }
+  });
+  relayForm?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const server = relayServerInput?.value.trim() ?? "";
+    if (!server) {
+      relayServerInput?.focus();
+      return;
+    }
+    void saveRelay(server, relayTokenInput?.value.trim() ?? "");
+  });
+  btnRelayDefault?.addEventListener("click", () => void saveRelay("", ""));
   btnReplayOnboarding?.addEventListener("click", async () => {
     await invoke("reset_onboarding");
     switchStage(true);
@@ -1078,6 +1202,7 @@ async function init(): Promise<void> {
       receiveConnected = latest.receiveConnected;
       linkedPeer = latest.linkedPeer ?? null;
       lanAddress = latest.lanAddress;
+      lanEnabled = Boolean(latest.lanEnabled);
       networkPublic = Boolean(latest.networkPublic);
       renderDaemonStatus();
       renderLink();
