@@ -4,6 +4,7 @@ Last updated: `2026-12-01`
 Workspace: `C:\Users\que\projects\hoff`  
 Relay: any ntfy server — `ntfy.sh` by default, or the user's own (`server/`); per-pairing random topic,
 **end-to-end encrypted** (`hoff1` protocol, see `protocol/PROTOCOL.md`). Wi-Fi direct is opt-in.
+GitHub: https://github.com/qqueeeeee/hoff (public, branch `main`, created 2026-12-01).  
 Git: monorepo initialised 2026-11-30 (old `mobile/.git` template repo moved to `..\hoff-mobile-git-backup`).
 
 `hoff` is a cross-device handoff daemon & mobile companion for sharing YouTube links, URLs, text notes, clipboard screenshots/images, and files between a Windows desktop (Tauri v2 + Rust) and mobile (Expo / React Native).
@@ -218,8 +219,7 @@ npx --yes eas-cli build -p android --profile preview --non-interactive --no-wait
   checks); header button "Settings" replaces the Wi-Fi chip and "Setup". Sent files report "on <host> for 6 h";
   "too big" errors name the server and suggest Wi-Fi direct / own server. Onboarding pairing step explains both modes.
 - Desktop: relay card shows mode + retention, with a link to the self-hosting guide in public mode.
-  `SELF_HOST_GUIDE_URL` (dashboard.ts, SettingsSheet.tsx) points at `github.com/qqueeeeee/hoff/.../server/README.md`,
-  which doesn't exist until the repo is public.
+  `SELF_HOST_GUIDE_URL` (dashboard.ts, SettingsSheet.tsx) points at `github.com/qqueeeeee/hoff/blob/main/server/README.md`.
 - The user's relay: Oracle box (`ssh server`, ARM64 Ubuntu), `~/hoff-relay` (docker compose, ntfy v2.38.3, 99 MB
   limit because Cloudflare Tunnel caps bodies at 100 MB, `web-root: disable`), public at `https://hoff.sasank.lol` via
   the existing remotely-managed cloudflared tunnel. Token in `~/hoff-relay/.token`.
